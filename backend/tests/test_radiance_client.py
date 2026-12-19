@@ -1,0 +1,254 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import httpx
+import pytest
+
+from services.radiance.capabilities import clear_capability_manifest_cache
+from services.radiance.client import RadianceClient
+from services.radiance.requests import (
+    RadianceAssetReference,
+    RadianceGenerationRequest,
+    ResolvedRadianceMedia,
+)
+from services.radiance.types import RadianceCapabilityManifest
+
+
+@pytest.fixture(autouse=True)
+def clear_radiance_capability_cache():
+    clear_capability_manifest_cache()
+    yield
+    clear_capability_manifest_cache()
+
+
+def _models_payload() -> dict[str, object]:
+    return {
+        "object": "list",
+        "data": [
+            {
+                "id": "model",
+                "object": "model",
+                "capabilities": {
+                    "parameters": {
+                        "prompt": {"type": "string", "required": True},
+                        "steps": {"type": "integer", "minimum": 0, "maximum": 10},
+                        "enabled": {"type": "boolean"},
+                        "stream": {"type": "boolean"},
+                    }
+                },
+            }
+        ],
+    }
+
+
+def _client(handler) -> RadianceClient:
+    http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://radiance.test"
+    )
+    return RadianceClient("http://radiance.test", http_client=http_client)
+
+
+@pytest.mark.anyio
+async def test_models_and_capabilities_use_the_existing_manifest_contract() -> None:
+    async with _client(lambda request: httpx.Response(200, json=_models_payload())) as client:
+        models = await client.list_models()
+        manifest = await client.get_capabilities("model")
+
+    assert models[0]["id"] == "model"
+    assert isinstance(manifest, RadianceCapabilityManifest)
+    assert manifest.model == "model"
+    assert tuple(parameter.name for parameter in manifest.parameters) == (
+        "prompt",
+        "steps",
+        "enabled",
+        "stream",
+    )
+
+
+@pytest.mark.anyio
+async def test_image_stream_yields_partial_and_completed_events() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=_models_payload())
+        assert request.url.path == "/v1/images/generations"
+        body = __import__("json").loads(request.content)
+        assert body["steps"] == 0
+        assert body["enabled"] is False
+        assert body["stream"] is True
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=(
+                b'event: image_generation.partial_image\ndata: {"type":"image_generation.partial_image","url":"partial.png"}\n\n'
+                b'event: image_generation.completed\ndata: {"type":"image_generation.completed","url":"final.png"}\n\n'
+            ),
+        )
+
+    request = RadianceGenerationRequest(
+        model="model",
+        prompt="hello",
+        parameters={"steps": 0, "enabled": False},
+    )
+    async with _client(handler) as client:
+        events = [event async for event in client.generate_image(request)]
+
+    assert [event.event for event in events] == [
+        "image_generation.partial_image",
+        "image_generation.completed",
+    ]
+    assert events[0].data["url"] == "partial.png"
+    assert events[1].data["url"] == "final.png"
+
+
+@pytest.mark.anyio
+async def test_non_streaming_image_json_becomes_completed_events() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=_models_payload())
+        assert request.url.path == "/v1/images/generations"
+        return httpx.Response(200, json={"data": [{"b64_json": "final-image"}]})
+
+    request = RadianceGenerationRequest(
+        model="model",
+        prompt="hello",
+        parameters={"stream": False},
+    )
+    async with _client(handler) as client:
+        events = [event async for event in client.generate_image(request)]
+
+    assert [event.event for event in events] == ["image_generation.completed"]
+    assert events[0].data["b64_json"] == "final-image"
+
+
+@pytest.mark.anyio
+async def test_video_submission_polling_cancellation_and_download(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=_models_payload())
+        if request.method == "POST" and request.url.path == "/v1/videos":
+            return httpx.Response(200, json={"id": "job-1", "status": "queued", "progress": 0})
+        if request.method == "GET" and request.url.path == "/v1/videos/job-1":
+            return httpx.Response(200, json={"id": "job-1", "status": "running", "progress": 0.5})
+        if request.method == "DELETE" and request.url.path == "/v1/videos/job-1":
+            return httpx.Response(204)
+        if request.method == "GET" and request.url.path == "/v1/videos/job-1/content":
+            return httpx.Response(200, content=b"video bytes")
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    request = RadianceGenerationRequest(
+        model="model", prompt="hello", operation="video"
+    )
+    destination = tmp_path / "video.mp4"
+    async with _client(handler) as client:
+        created = await client.create_video(request)
+        running = await client.get_video("job-1")
+        await client.cancel_video("job-1")
+        downloaded = await client.download_video("job-1", destination)
+
+    assert created.id == "job-1"
+    assert created.status == "queued"
+    assert running.progress == 0.5
+    assert downloaded == destination
+    assert destination.read_bytes() == b"video bytes"
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+@pytest.mark.anyio
+async def test_video_multipart_uses_radiance_field_names(tmp_path: Path) -> None:
+    references = (
+        RadianceAssetReference("first", "reference"),
+        RadianceAssetReference("second", "reference"),
+        RadianceAssetReference("song", "song_guide"),
+    )
+    media = tuple(
+        ResolvedRadianceMedia(
+            reference.asset_id,
+            reference.kind,
+            tmp_path / f"{reference.asset_id}.bin",
+            "audio/wav" if reference.kind == "song_guide" else "image/png",
+        )
+        for reference in references
+    )
+    for item in media:
+        item.path.write_bytes(item.asset_id.encode())
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=_models_payload())
+        assert request.method == "POST" and request.url.path == "/v1/videos"
+        body = request.content.decode("latin-1")
+        assert body.index('name="ref_image_1"') < body.index('name="ref_image_2"')
+        assert 'name="guide_audio"' in body
+        assert 'name="task"' in body and "ref2va" in body
+        return httpx.Response(200, json={"id": "job-1", "status": "queued"})
+
+    request = RadianceGenerationRequest(
+        model="model",
+        prompt="hello",
+        operation="video",
+        references=references,
+        resolved_media=media,
+    )
+    async with _client(handler) as client:
+        job = await client.create_video(request)
+
+    assert job.id == "job-1"
+
+
+@pytest.mark.anyio
+async def test_image_edit_multipart_preserves_repeated_image_parts(tmp_path: Path) -> None:
+    references = (
+        RadianceAssetReference("first", "edit_image"),
+        RadianceAssetReference("second", "edit_image"),
+    )
+    media = tuple(
+        ResolvedRadianceMedia(
+            reference.asset_id,
+            reference.kind,
+            tmp_path / f"{reference.asset_id}.png",
+            "image/png",
+        )
+        for reference in references
+    )
+    for item in media:
+        item.path.write_bytes(item.asset_id.encode())
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=_models_payload())
+        assert request.method == "POST" and request.url.path == "/v1/images/edits"
+        assert request.content.decode("latin-1").count('name="image"') == 2
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=b'event: image_edit.completed\ndata: {"b64_json":"done"}\n\n',
+        )
+
+    request = RadianceGenerationRequest(
+        model="model",
+        prompt="hello",
+        operation="edit",
+        references=references,
+        resolved_media=media,
+    )
+    async with _client(handler) as client:
+        events = [event async for event in client.generate_image(request)]
+
+    assert [event.event for event in events] == ["image_edit.completed"]
+
+
+@pytest.mark.anyio
+async def test_failed_download_preserves_existing_destination(tmp_path: Path) -> None:
+    destination = tmp_path / "video.mp4"
+    destination.write_bytes(b"old video")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"error": "unavailable"})
+
+    async with _client(handler) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.download_video("job-1", destination)
+
+    assert destination.read_bytes() == b"old video"
+    assert list(tmp_path.iterdir()) == [destination]
