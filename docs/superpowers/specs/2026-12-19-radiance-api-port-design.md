@@ -82,7 +82,7 @@ Each parameter definition includes, where applicable:
 - Dependencies on other parameters
 - Mapping to the actual API request field
 
-The manifest has a schema version and is cached per model. A model swap invalidates the previous model's manifest so controls cannot leak between models. Radiance's configured `capabilities` or `capabilities-cache` is the primary source when available. If no usable manifest exists, VLO shows an explicit unavailable state rather than inventing controls. When Radiance's admin load endpoint is available and authorized, VLO provides an explicit **Load model / Refresh capabilities** action; the user must invoke it before generation controls become available. The first generation request is not an implicit model-loading operation. If no load or refresh mechanism is available, the operator must load the model outside VLO and refresh the manifest.
+The manifest has a schema version and is cached per model. A model swap invalidates the previous model's manifest so controls cannot leak between models. Radiance's configured `capabilities` or `capabilities-cache` is the primary source when available. If no usable manifest exists, VLO shows an explicit unavailable state rather than inventing controls. When Radiance's admin load endpoint is available and authorized, VLO provides an explicit **Load model / Refresh capabilities** action; the user must invoke it before generation controls become available. The first generation request is not an implicit model-loading operation. If no load or refresh mechanism is available, the operator must load the model outside VLO and refresh the manifest. The frontend also clears previously displayed controls when the selected model changes.
 
 ### Backend and API adapter
 
@@ -108,7 +108,7 @@ Use a normalized lifecycle with states including `submitting`, `queued`, `runnin
 
 While VLO is running, it tracks active video job IDs for status and cancellation, downloads completed content immediately, and handles API errors, timeouts, cancellation, and expired or missing content explicitly. Expired or missing content becomes `output_unavailable`, not an indefinite polling loop. Large video downloads are streamed to temporary disk files and atomically finalized before asset import.
 
-When VLO restarts, every unfinished generation is marked `interrupted`. There is no durable job recovery, submission reconciliation, automatic resubmission, or automatic retry; the user manually restarts the generation.
+When VLO restarts, every unfinished generation is marked `interrupted`. The frontend also marks previously active generations `interrupted` when reconnecting to a backend that no longer tracks them. There is no durable job recovery, submission reconciliation, automatic resubmission, or automatic retry; the user manually restarts the generation. An orphaned asynchronous Radiance video job may be left to finish or expire unless best-effort cancellation is available.
 
 Image generation follows a separate streaming lifecycle with `streaming` and `partial` states. Frontend cancellation propagates through the VLO backend: the backend detects the abort and closes its connection to Radiance, allowing Radiance to cancel generation. An interrupted image stream is marked `interrupted`; the user can restart it. Completed images already received before an interrupted stream may be preserved and marked as interrupted rather than silently discarded; partial previews are not finalized assets.
 
@@ -118,11 +118,11 @@ Successful generated assets and their generation manifests persist through the e
 
 Radiance remains the authority for model loading and execution. Cold or loading models are normal generation states, not unexplained failures. VLO keeps track of submitted jobs independently of model residency and surfaces loading, refusal, retry, and failure responses accurately.
 
-VLO starts with one active generation request and a small configurable queue rather than an elaborate scheduler. A second active request is allowed only where Radiance supports it and testing confirms that it behaves well. VLO does not manage model residency, VRAM allocation, or speculative model swapping; those decisions remain with Radiance. It does not submit unbounded requests while a model is loading or another generation is occupying the server.
+VLO starts with one active generation request and a configurable maximum number of pending requests rather than an elaborate scheduler. Queued and active requests can be cancelled, and queue status is reported to the UI. A second active request is allowed only where Radiance supports it and testing confirms that it behaves well. VLO does not manage model residency, VRAM allocation, or speculative model swapping; those decisions remain with Radiance. It does not submit unbounded requests while a model is loading or another generation is occupying the server.
 
 ### Reference assets and provenance
 
-The adapter maps ordered VLO asset IDs to `ref_image_N` or the appropriate edit fields. It uses original asset files where possible; any Radiance-required preprocessing is explicit and recorded rather than silently applied.
+The adapter maps ordered VLO asset IDs to `ref_image_N` or the appropriate edit fields. It uses original asset files where possible; any Radiance-required preprocessing is explicit and recorded rather than silently applied. The frontend submits VLO asset IDs rather than filesystem paths. The backend resolves and validates each asset, then constructs ordered Radiance multipart inputs. Reference images, keyframes, song guides, edit images, and masks remain distinct input types, and their ordering is preserved exactly.
 
 Every generated asset retains a generation manifest containing at least:
 
@@ -151,13 +151,14 @@ Legacy ComfyUI video assets are imported as ordinary video assets and do not req
 
 ## Validation
 
-Standalone scripts validate the actual API without relying on VLO or an interactive development session. They save exact request metadata, responses, job status, errors, and downloaded media, and tolerate model loading and swapping.
+Standalone scripts validate the actual API without relying on VLO or an interactive development session. They save exact request metadata, responses, job status, errors, and downloaded media, and tolerate model loading and swapping. An opt-in integration suite uses `RADIANCE_URL` for actual image generation/editing, SSE streaming, multipart references, cancellation, cold-model initialization, model swaps, and video progress/download. Expensive video tests are separately gated by `RADIANCE_LIVE_VIDEO=1` and are not required in ordinary CI.
 
 Additional validation covers:
 
 - **Adapter unit tests:** request construction, omitted fields, parameter mapping, and response normalization.
 - **API integration tests:** cold and warm models, model swaps, failed generation, cancellation, backend cancellation propagation, interrupted polling, restart before download, expired jobs, restart with an unfinished generation, capability bootstrap, and interrupted image SSE streams.
-- **VLO lifecycle tests:** asset import, timeline integration, restart interruption, manual restart after interruption, and error handling.
+- **VLO lifecycle tests:** asset import, timeline integration, restart interruption, manual restart after interruption, project save/close/reopen provenance round-trip, and error handling.
+- **Final verification:** backend startup, frontend production build/type checking, and a repository-wide audit for remaining ComfyUI runtime or protocol dependencies.
 
 ## Left to the builder
 
