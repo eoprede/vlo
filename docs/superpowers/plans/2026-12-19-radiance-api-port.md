@@ -17,14 +17,14 @@
 - The final generation path has no ComfyUI runtime or protocol dependency.
 - Image generation, image editing, and MiniMax-H3 video references are initial scope.
 - Capabilities are versioned per model; only genuinely unset fields are omitted.
-- Do not assume an idempotency key or persistent image job ID.
+- Do not build durable generation recovery, submission reconciliation, or automatic retry; unfinished generations are interrupted on restart and manually restarted.
 - Radiance owns model loading and execution; VLO uses a bounded request queue.
 - Large outputs stream to temporary disk files and are atomically finalized.
 
 ## Review Focus
 
 - **Model swap leaves stale controls:** Task 1 tests manifest invalidation per model.
-- **Crash before Radiance returns a job ID:** Task 4 tests `unknown` submission and manual retry without automatic duplication.
+- **Restart during generation:** Task 4 tests `interrupted` state and manual restart without automatic resubmission.
 - **Completed video expires before download:** Task 4 tests `output_unavailable` rather than indefinite polling.
 - **Image stream or backend connection is interrupted:** Task 4 tests cancellation propagation and preservation of completed images only.
 - **Explicit `0`, `false`, `null`, or empty values are lost:** Task 2 tests request construction against the capability schema.
@@ -81,7 +81,7 @@
 - [ ] Implement the provider, routes, configuration, and router registration; rerun both tests; expected: PASS.
 - [ ] Commit the backend generation path.
 
-### Task 4: Lifecycle, recovery, and provenance
+### Task 4: Generation lifecycle and provenance
 
 **Files:**
 - Create: `backend/services/radiance/jobs.py`
@@ -92,12 +92,12 @@
 - Modify: `backend/routers/generation_delivery.py`
 - Test: `backend/tests/test_radiance_jobs.py`
 
-**Interfaces:** Produces `RadianceJobRecord` and `GenerationManifest`, with `normalize_job_state(raw: Mapping[str, object]) -> str` and `recover_jobs(records: Iterable[RadianceJobRecord]) -> list[RadianceJobRecord]`. Generation manifests contain submitted, overridden, and reported resolved parameters.
+**Interfaces:** Produces normalized generation states and `GenerationManifest`, with `normalize_job_state(raw: Mapping[str, object]) -> str`. Active jobs are tracked for status and cancellation without durable recovery; manifests contain submitted, overridden, and Radiance-reported resolved parameters.
 
-- [ ] Write failing tests for video state transitions, immediate download, TTL expiry, unknown submission recovery, interrupted image SSE, and backend cancellation propagation.
+- [ ] Write failing tests for video state transitions and progress, immediate download and atomic finalization, cancellation and failure handling, interrupted image SSE, restart with an unfinished generation, successful generation manifest persistence, and expired or unavailable output.
 - [ ] Run `backend/.venv/bin/python -m pytest backend/tests/test_radiance_jobs.py -q`; expected: FAIL.
-- [ ] Implement persistent job records, normalized states, recovery, download finalization, and provenance; rerun the test; expected: PASS.
-- [ ] Commit the lifecycle contract.
+- [ ] Implement active lifecycle management, interruption handling, download finalization, and provenance; rerun the test; expected: PASS.
+- [ ] Commit the generation lifecycle and provenance contract.
 
 ### Task 5: Native generation UI
 
