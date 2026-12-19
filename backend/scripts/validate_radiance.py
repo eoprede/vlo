@@ -136,8 +136,11 @@ async def _run(args: argparse.Namespace) -> int:
             await asyncio.sleep(args.poll_interval)
             job = await client.get_video(job.id)
             _print_json({"video_job": job})
+            if job.status in _TERMINAL_JOB_STATES:
+                break
         else:
-            raise TimeoutError(f"video job {job.id} did not finish within {args.max_polls} polls")
+            if job.status not in _TERMINAL_JOB_STATES:
+                raise TimeoutError(f"video job {job.id} did not finish within {args.max_polls} polls")
         if job.status not in {"completed", "succeeded"}:
             raise RuntimeError(f"video job {job.id} ended with status {job.status!r}")
         if args.output is None:

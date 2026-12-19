@@ -254,9 +254,6 @@ class RadianceClient:
     ) -> AsyncIterator[RadianceImageEvent]:
         manifest = await self.get_capabilities(request.model)
         payload = build_image_request(request, manifest)
-        # Radiance uses SSE for streamed images; an explicit false remains a
-        # JSON response and is normalized into the same event contract.
-        payload.setdefault("stream", True)
         is_edit = request.operation == "edit" or bool(request.resolved_media)
         endpoint = "/v1/images/edits" if is_edit else "/v1/images/generations"
         with ExitStack() as stack:

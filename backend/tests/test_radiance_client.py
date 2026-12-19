@@ -10,9 +10,11 @@ from services.radiance.client import RadianceClient
 from services.radiance.requests import (
     RadianceAssetReference,
     RadianceGenerationRequest,
+    RadianceVideoJob,
     ResolvedRadianceMedia,
 )
-from services.radiance.types import RadianceCapabilityManifest
+from services.radiance.types import UNSET, RadianceCapabilityManifest
+from scripts import validate_radiance
 
 
 @pytest.fixture(autouse=True)
@@ -34,7 +36,7 @@ def _models_payload() -> dict[str, object]:
                         "prompt": {"type": "string", "required": True},
                         "steps": {"type": "integer", "minimum": 0, "maximum": 10},
                         "enabled": {"type": "boolean"},
-                        "stream": {"type": "boolean"},
+                        "stream": {"type": "boolean", "apiField": "streaming"},
                     }
                 },
             }
@@ -75,7 +77,8 @@ async def test_image_stream_yields_partial_and_completed_events() -> None:
         body = __import__("json").loads(request.content)
         assert body["steps"] == 0
         assert body["enabled"] is False
-        assert body["stream"] is True
+        assert body["streaming"] is True
+        assert "stream" not in body
         return httpx.Response(
             200,
             headers={"content-type": "text/event-stream"},
@@ -107,6 +110,9 @@ async def test_non_streaming_image_json_becomes_completed_events() -> None:
         if request.url.path == "/v1/models":
             return httpx.Response(200, json=_models_payload())
         assert request.url.path == "/v1/images/generations"
+        body = __import__("json").loads(request.content)
+        assert body["streaming"] is False
+        assert "stream" not in body
         return httpx.Response(200, json={"data": [{"b64_json": "final-image"}]})
 
     request = RadianceGenerationRequest(
@@ -119,6 +125,25 @@ async def test_non_streaming_image_json_becomes_completed_events() -> None:
 
     assert [event.event for event in events] == ["image_generation.completed"]
     assert events[0].data["b64_json"] == "final-image"
+
+
+@pytest.mark.anyio
+async def test_unset_stream_field_is_omitted() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=_models_payload())
+        body = __import__("json").loads(request.content)
+        assert "stream" not in body
+        assert "streaming" not in body
+        return httpx.Response(200, json={"data": []})
+
+    request = RadianceGenerationRequest(
+        model="model", prompt="hello", parameters={"stream": UNSET}
+    )
+    async with _client(handler) as client:
+        events = [event async for event in client.generate_image(request)]
+
+    assert events == []
 
 
 @pytest.mark.anyio
@@ -236,6 +261,60 @@ async def test_image_edit_multipart_preserves_repeated_image_parts(tmp_path: Pat
         events = [event async for event in client.generate_image(request)]
 
     assert [event.event for event in events] == ["image_edit.completed"]
+
+
+@pytest.mark.anyio
+async def test_validation_downloads_job_completed_on_final_poll(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    polls: list[str] = []
+
+    class FakeClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> FakeClient:
+            return self
+
+        async def __aexit__(self, *_exc: object) -> None:
+            return None
+
+        async def get_capabilities(self, model: str) -> RadianceCapabilityManifest:
+            return RadianceCapabilityManifest(model=model)
+
+        async def create_video(self, _request: RadianceGenerationRequest) -> RadianceVideoJob:
+            return RadianceVideoJob("job-1", "queued")
+
+        async def get_video(self, job_id: str) -> RadianceVideoJob:
+            polls.append(job_id)
+            return RadianceVideoJob("job-1", "completed", 100)
+
+        async def download_video(self, _job_id: str, destination: Path) -> Path:
+            destination.write_bytes(b"done")
+            return destination
+
+    monkeypatch.setattr(validate_radiance, "RadianceClient", FakeClient)
+    output = tmp_path / "final.mp4"
+    args = validate_radiance._parser().parse_args(
+        [
+            "--model",
+            "model",
+            "--generate",
+            "--video",
+            "--max-polls",
+            "1",
+            "--poll-interval",
+            "0",
+            "--output",
+            str(output),
+        ]
+    )
+
+    result = await validate_radiance._run(args)
+
+    assert result == 0
+    assert polls == ["job-1"]
+    assert output.read_bytes() == b"done"
 
 
 @pytest.mark.anyio

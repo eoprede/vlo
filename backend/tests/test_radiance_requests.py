@@ -262,6 +262,47 @@ def test_image_edit_groups_multiple_edit_images_for_multipart(tmp_path: Path) ->
     ]
 
 
+def test_required_keyframe_parameter_and_dependency_are_satisfied_by_media(
+    tmp_path: Path,
+) -> None:
+    manifest = RadianceCapabilityManifest(
+        model="model",
+        parameters=(
+            RadianceParameterDefinition(
+                name="prompt", data_type="string", required=True
+            ),
+            RadianceParameterDefinition(
+                name="first_frame", data_type="image", required=True
+            ),
+            RadianceParameterDefinition(
+                name="guide", data_type="string", depends_on=("first_frame",)
+            ),
+        ),
+    )
+    reference = RadianceAssetReference("first", "keyframe", position="first")
+    request = RadianceGenerationRequest(
+        model="model",
+        prompt="Transition",
+        operation="video",
+        parameters={"guide": ""},
+        references=(reference,),
+        resolved_media=(
+            ResolvedRadianceMedia(
+                reference.asset_id,
+                reference.kind,
+                tmp_path / "first.png",
+                "image/png",
+                position=reference.position,
+            ),
+        ),
+    )
+
+    payload = build_video_request(request, manifest)
+
+    assert payload["first_frame"].path == tmp_path / "first.png"
+    assert payload["guide"] == ""
+
+
 def test_request_builder_requires_resolved_media_for_asset_references() -> None:
     manifest = RadianceCapabilityManifest(
         model="model",

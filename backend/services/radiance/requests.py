@@ -305,6 +305,7 @@ def _build_payload(
     manifest: RadianceCapabilityManifest,
     media: Iterable[ResolvedRadianceMedia] | None,
     operation: str,
+    stream_default: bool | None = None,
 ) -> dict[str, object]:
     validate_capability_manifest(manifest)
     if manifest.model != request.model:
@@ -327,9 +328,18 @@ def _build_payload(
                 raise ValueError("resolved media does not match the requested references")
 
     definitions = {parameter.name: parameter for parameter in manifest.parameters}
+    parameters = dict(request.parameters)
+    if (
+        stream_default is not None
+        and "stream" in definitions
+        and "stream" not in parameters
+    ):
+        # Streaming is a transport option, but it still belongs to the
+        # capability schema so aliases and explicit UNSET values are honored.
+        parameters["stream"] = stream_default
     payload: dict[str, object] = {}
     supplied: set[str] = set()
-    for name, value in request.parameters.items():
+    for name, value in parameters.items():
         if value is UNSET:
             continue
         parameter = definitions.get(name)
@@ -362,24 +372,21 @@ def _build_payload(
         payload[task_field] = video_task
         supplied.add("task")
 
-    media_kinds = {item.kind for item in media_items}
-    for parameter in manifest.parameters:
-        if parameter.data_type not in _MEDIA_TYPES:
-            continue
-        accepted_kinds = {parameter.data_type, parameter.name}
-        if parameter.data_type == "image":
-            accepted_kinds.update({"reference", "edit_image"})
-        if parameter.data_type == "audio":
-            accepted_kinds.add("song_guide")
-        if media_kinds.intersection(accepted_kinds):
-            supplied.add(parameter.name)
+    indexes: dict[str, int] = {}
+    media_fields: list[tuple[str, ResolvedRadianceMedia]] = []
+    for item in media_items:
+        field_name = _media_field(operation, item, indexes)
+        media_fields.append((field_name, item))
+        for parameter in manifest.parameters:
+            api_field = parameter.api_field
+            if api_field == field_name or (
+                field_name.startswith(f"{api_field}_")
+                and field_name[len(api_field) + 1 :].isdigit()
+            ):
+                supplied.add(parameter.name)
 
     for parameter in manifest.parameters:
         if not parameter.required or parameter.default is not UNSET or parameter.name in supplied:
-            continue
-        if parameter.data_type in _MEDIA_TYPES and media_kinds.intersection(
-            {parameter.data_type, parameter.name}
-        ):
             continue
         raise ValueError(f"required parameter {parameter.name!r} is unset")
 
@@ -392,9 +399,7 @@ def _build_payload(
             if dependency not in supplied and dependency_definition.default is UNSET:
                 raise ValueError(f"parameter {name!r} requires {dependency!r}")
 
-    indexes: dict[str, int] = {}
-    for item in media_items:
-        field_name = _media_field(operation, item, indexes)
+    for field_name, item in media_fields:
         if field_name not in payload:
             payload[field_name] = item
             continue
@@ -425,7 +430,7 @@ def build_image_request(
         or media is not None
         else "image"
     )
-    return _build_payload(request, manifest, media, operation)
+    return _build_payload(request, manifest, media, operation, stream_default=True)
 
 
 def build_video_request(
