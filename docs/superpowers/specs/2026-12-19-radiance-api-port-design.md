@@ -36,7 +36,7 @@ The intended user flow is:
 - No fake ComfyUI-compatible generation layer that merely translates Radiance requests into ComfyUI-shaped structures.
 - Do not hardcode model-specific defaults in VLO. Only genuinely unset request fields are omitted.
 - Do not assume that a cold model advertises complete capabilities through `/v1/models`.
-- Do not assume that Radiance provides an idempotency key or a persistent image-generation job ID.
+- Do not build durable generation recovery, submission reconciliation, or automatic retry infrastructure; unfinished generations are interrupted on restart and manually restarted.
 - Do not submit unbounded requests while a model is loading or another generation is occupying the server.
 - Do not silently degrade reference media through unnecessary compression or resizing.
 - Do not depend on the agent/model process remaining resident while a standalone Radiance test runs; model swapping may unload it.
@@ -102,17 +102,17 @@ Expose model, prompt, media references, size/aspect, seed, steps, guidance, LoRA
 
 Only genuinely unset fields are omitted from requests. A user-modified value is sent even when it equals the displayed default, including explicit `0` and `false`. Empty strings, empty arrays, and `null` are distinct states and are sent only when the capability schema defines them as valid. The UI and request builder distinguish `unset`, `null`, empty values, untouched model defaults, and user overrides.
 
-### Lifecycle and recovery
+### Generation lifecycle and provenance
 
-Use a normalized lifecycle with states including `submitting`, `queued`, `running`, `streaming`, `partial`, `completed`, `downloading`, `succeeded`, `failed`, `cancelled`, `expired`, `output_unavailable`, and `unknown`. Image generation may use a separate streaming state machine with `streaming` and `partial` states. Partial preview events do not enter the normal asset library as finished images; only completed image outputs become finalized assets. Radiance job completion, successful content download, and successful VLO asset import are separate events.
+Use a normalized lifecycle with states including `submitting`, `queued`, `running`, `streaming`, `partial`, `completed`, `downloading`, `succeeded`, `failed`, `cancelled`, `expired`, `output_unavailable`, and `interrupted`. Image generation may use a separate streaming state machine with `streaming` and `partial` states. Partial preview events do not enter the normal asset library as finished images; only completed image outputs become finalized assets. Radiance job completion, successful content download, and successful VLO asset import are separate events.
 
-For video generation, VLO persists Radiance job IDs in delivery manifests, downloads completed content immediately, and reattaches jobs when possible after a restart. Completed jobs whose content has not yet been downloaded are downloaded before Radiance TTL expiry when still available. Expired or missing content becomes `output_unavailable`, not an indefinite polling loop.
+While VLO is running, it tracks active video job IDs for status and cancellation, downloads completed content immediately, and handles API errors, timeouts, cancellation, and expired or missing content explicitly. Expired or missing content becomes `output_unavailable`, not an indefinite polling loop. Large video downloads are streamed to temporary disk files and atomically finalized before asset import.
 
-VLO persists a client-side submission ID before requesting generation. If VLO crashes before receiving the Radiance job ID, the submission enters `unknown`. If Radiance provides a lookup by client submission ID, VLO reconciles the job; otherwise the submission remains `unknown`, automatic retry does not occur, and the user explicitly chooses whether to submit again. No idempotency key is currently assumed, and no new Radiance API requirement is introduced solely for this fork.
+When VLO restarts, every unfinished generation is marked `interrupted`. There is no durable job recovery, submission reconciliation, automatic resubmission, or automatic retry; the user manually restarts the generation.
 
-Image generation follows a separate streaming lifecycle with `streaming` and `partial` states. Frontend cancellation propagates through the VLO backend: the backend detects the abort and closes its connection to Radiance, allowing Radiance to cancel generation. Connection interruption cancels the request where Radiance supports it, but interrupted image jobs are marked failed or cancelled after VLO restart because there is no persistent image job ID. Completed images already received before an interrupted stream are preserved and marked as interrupted rather than silently discarded; partial previews are not finalized assets.
+Image generation follows a separate streaming lifecycle with `streaming` and `partial` states. Frontend cancellation propagates through the VLO backend: the backend detects the abort and closes its connection to Radiance, allowing Radiance to cancel generation. An interrupted image stream is marked `interrupted`; the user can restart it. Completed images already received before an interrupted stream may be preserved and marked as interrupted rather than silently discarded; partial previews are not finalized assets.
 
-Large video downloads are streamed to temporary disk files and atomically finalized before asset import, so interrupted downloads do not leave apparently valid assets.
+Successful generated assets and their generation manifests persist through the existing asset-import flow independently of the in-progress job lifecycle.
 
 ### Model swapping and concurrency
 
@@ -156,8 +156,8 @@ Standalone scripts validate the actual API without relying on VLO or an interact
 Additional validation covers:
 
 - **Adapter unit tests:** request construction, omitted fields, parameter mapping, and response normalization.
-- **API integration tests:** cold and warm models, model swaps, failed generation, cancellation, backend cancellation propagation, interrupted polling, restart before download, expired jobs, unknown-submission recovery, capability bootstrap, and interrupted image SSE streams.
-- **VLO lifecycle tests:** asset import, timeline integration, restart recovery, manual retry after an unknown submission, and error handling.
+- **API integration tests:** cold and warm models, model swaps, failed generation, cancellation, backend cancellation propagation, interrupted polling, restart before download, expired jobs, restart with an unfinished generation, capability bootstrap, and interrupted image SSE streams.
+- **VLO lifecycle tests:** asset import, timeline integration, restart interruption, manual restart after interruption, and error handling.
 
 ## Left to the builder
 
