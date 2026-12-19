@@ -363,6 +363,15 @@ def _validate_choices(parameter: RadianceParameterDefinition) -> None:
             _validate_scalar(
                 choice, parameter.data_type, f"parameter {parameter.name!r} choice"
             )
+            if parameter.data_type in _NUMERIC_TYPES:
+                if parameter.minimum is not None and choice < parameter.minimum:
+                    raise ValueError(
+                        f"parameter {parameter.name!r} choice is below its minimum"
+                    )
+                if parameter.maximum is not None and choice > parameter.maximum:
+                    raise ValueError(
+                        f"parameter {parameter.name!r} choice exceeds its maximum"
+                    )
         if choice in choices[:index]:
             raise ValueError(f"parameter {parameter.name!r} has duplicate choices")
 

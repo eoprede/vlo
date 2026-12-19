@@ -154,6 +154,28 @@ def test_validate_rejects_invalid_direct_metadata() -> None:
         validate_capability_manifest(manifest)
 
 
+@pytest.mark.parametrize(
+    ("choice", "message"),
+    [(-1, "minimum"), (20, "maximum")],
+)
+def test_rejects_numeric_choices_outside_bounds(choice: int, message: str) -> None:
+    manifest = RadianceCapabilityManifest(
+        model="model",
+        parameters=(
+            RadianceParameterDefinition(
+                name="steps",
+                data_type="integer",
+                minimum=0,
+                maximum=10,
+                choices=(choice,),
+            ),
+        ),
+    )
+
+    with pytest.raises(ValueError, match=message):
+        validate_capability_manifest(manifest)
+
+
 def test_model_swap_invalidates_the_previous_models_cached_manifest() -> None:
     invalidate_capability_manifest()
     first = normalize_capability_manifest(
