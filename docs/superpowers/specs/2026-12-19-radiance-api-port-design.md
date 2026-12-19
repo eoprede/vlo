@@ -52,6 +52,7 @@ The intended user flow is:
 - Current Radiance video jobs are retained in memory with TTL and count limits; continuous live video-frame streaming is not guaranteed by the current API.
 - Current image generation uses a streaming HTTP request without a persistent job ID. Radiance requests cancellation when the client connection closes, but interrupted image generation cannot be resumed after a VLO restart.
 - Existing VLO generation code contains ComfyUI-specific frontend and backend contracts, so a backend-only substitution is insufficient.
+- Radiance's admin model-load endpoint requires loopback access or a valid API key; VLO uses it only when available and authorized.
 
 ## Approaches
 
@@ -81,7 +82,7 @@ Each parameter definition includes, where applicable:
 - Dependencies on other parameters
 - Mapping to the actual API request field
 
-The manifest has a schema version and is cached per model. A model swap invalidates the previous model's manifest so controls cannot leak between models. Radiance's configured `capabilities` or `capabilities-cache` is the primary source when available. If no usable manifest exists, VLO shows an explicit unavailable state rather than inventing controls; the first generation request may load the model, after which capabilities can be refreshed.
+The manifest has a schema version and is cached per model. A model swap invalidates the previous model's manifest so controls cannot leak between models. Radiance's configured `capabilities` or `capabilities-cache` is the primary source when available. If no usable manifest exists, VLO shows an explicit unavailable state rather than inventing controls. When Radiance's admin load endpoint is available and authorized, VLO provides an explicit **Load model / Refresh capabilities** action; the user must invoke it before generation controls become available. The first generation request is not an implicit model-loading operation. If no load or refresh mechanism is available, the operator must load the model outside VLO and refresh the manifest.
 
 ### Backend and API adapter
 
@@ -99,17 +100,17 @@ Introduce a Radiance provider behind VLO's generation and delivery seams. The ad
 
 Expose model, prompt, media references, size/aspect, seed, steps, guidance, LoRAs, output options, duration, sampler/schedule controls, keyframes, reference media, song guide, and latent upscaling when supported. Advanced placement comes from capability metadata rather than a hardcoded VLO list.
 
-Only genuinely unset fields are omitted from requests. A user-modified value is sent even when it equals the displayed default, including explicit `0`, `false`, and empty values. The UI distinguishes an untouched model default from a user override.
+Only genuinely unset fields are omitted from requests. A user-modified value is sent even when it equals the displayed default, including explicit `0` and `false`. Empty strings, empty arrays, and `null` are distinct states and are sent only when the capability schema defines them as valid. The UI and request builder distinguish `unset`, `null`, empty values, untouched model defaults, and user overrides.
 
 ### Lifecycle and recovery
 
-Use a normalized lifecycle with states including `submitting`, `queued`, `running`, `completed`, `downloading`, `succeeded`, `failed`, `cancelled`, `expired`, `output_unavailable`, and `unknown`. Radiance job completion, successful content download, and successful VLO asset import are separate events.
+Use a normalized lifecycle with states including `submitting`, `queued`, `running`, `streaming`, `partial`, `completed`, `downloading`, `succeeded`, `failed`, `cancelled`, `expired`, `output_unavailable`, and `unknown`. Image generation may use a separate streaming state machine with `streaming` and `partial` states. Partial preview events do not enter the normal asset library as finished images; only completed image outputs become finalized assets. Radiance job completion, successful content download, and successful VLO asset import are separate events.
 
 For video generation, VLO persists Radiance job IDs in delivery manifests, downloads completed content immediately, and reattaches jobs when possible after a restart. Completed jobs whose content has not yet been downloaded are downloaded before Radiance TTL expiry when still available. Expired or missing content becomes `output_unavailable`, not an indefinite polling loop.
 
-VLO persists a client-side submission ID before requesting generation. If VLO crashes before receiving the Radiance job ID, the submission enters `unknown` and requires reconciliation or explicit retry; automatic blind retry is not assumed to be duplicate-safe because no idempotency key is currently assumed.
+VLO persists a client-side submission ID before requesting generation. If VLO crashes before receiving the Radiance job ID, the submission enters `unknown`. If Radiance provides a lookup by client submission ID, VLO reconciles the job; otherwise the submission remains `unknown`, automatic retry does not occur, and the user explicitly chooses whether to submit again. No idempotency key is currently assumed, and no new Radiance API requirement is introduced solely for this fork.
 
-Image generation follows a separate streaming lifecycle. Connection interruption cancels the request where Radiance supports it, but interrupted image jobs are marked failed or cancelled after VLO restart because there is no persistent image job ID. Completed images already received before an interrupted stream are preserved and marked as interrupted rather than silently discarded.
+Image generation follows a separate streaming lifecycle with `streaming` and `partial` states. Frontend cancellation propagates through the VLO backend: the backend detects the abort and closes its connection to Radiance, allowing Radiance to cancel generation. Connection interruption cancels the request where Radiance supports it, but interrupted image jobs are marked failed or cancelled after VLO restart because there is no persistent image job ID. Completed images already received before an interrupted stream are preserved and marked as interrupted rather than silently discarded; partial previews are not finalized assets.
 
 Large video downloads are streamed to temporary disk files and atomically finalized before asset import, so interrupted downloads do not leave apparently valid assets.
 
@@ -117,7 +118,7 @@ Large video downloads are streamed to temporary disk files and atomically finali
 
 Radiance remains the authority for model loading and execution. Cold or loading models are normal generation states, not unexplained failures. VLO keeps track of submitted jobs independently of model residency and surfaces loading, refusal, retry, and failure responses accurately.
 
-VLO uses a simple bounded request queue with a configurable limit rather than an elaborate scheduler. It does not submit unbounded requests while a model is loading or another generation is occupying the server.
+VLO starts with one active generation request and a small configurable queue rather than an elaborate scheduler. A second active request is allowed only where Radiance supports it and testing confirms that it behaves well. VLO does not manage model residency, VRAM allocation, or speculative model swapping; those decisions remain with Radiance. It does not submit unbounded requests while a model is loading or another generation is occupying the server.
 
 ### Reference assets and provenance
 
@@ -126,9 +127,11 @@ The adapter maps ordered VLO asset IDs to `ref_image_N` or the appropriate edit 
 Every generated asset retains a generation manifest containing at least:
 
 - Provider and model identifier
+- Model revision or server version, when exposed
 - Prompt
-- Effective generation parameters
+- Submitted parameters, exactly as sent by VLO
 - User-overridden parameters
+- Resolved parameters, only when Radiance reports them
 - Seed, where applicable
 - Reference asset IDs and their order
 - LoRA selections and weights
@@ -137,6 +140,8 @@ Every generated asset retains a generation manifest containing at least:
 - Capability manifest version
 - Generation timestamp
 - Output filename and media metadata
+
+Submitted, overridden, and resolved values remain distinct. Capability-manifest defaults are not copied into resolved parameters and are not treated as effective generation values.
 
 ### Reuse and replacement
 
@@ -151,8 +156,8 @@ Standalone scripts validate the actual API without relying on VLO or an interact
 Additional validation covers:
 
 - **Adapter unit tests:** request construction, omitted fields, parameter mapping, and response normalization.
-- **API integration tests:** cold and warm models, model swaps, failed generation, cancellation, interrupted polling, restart before download, expired jobs, and interrupted image SSE streams.
-- **VLO lifecycle tests:** asset import, timeline integration, restart recovery, and error handling.
+- **API integration tests:** cold and warm models, model swaps, failed generation, cancellation, backend cancellation propagation, interrupted polling, restart before download, expired jobs, unknown-submission recovery, capability bootstrap, and interrupted image SSE streams.
+- **VLO lifecycle tests:** asset import, timeline integration, restart recovery, manual retry after an unknown submission, and error handling.
 
 ## Left to the builder
 
