@@ -1,0 +1,558 @@
+"""Normalization and validation of Radiance capability manifests.
+
+Radiance responses are mappings rather than VLO objects.  This module is the
+boundary that turns those mappings into immutable, model-bound contracts so
+later request construction never has to interpret provider-specific metadata.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from math import isfinite
+from threading import RLock
+
+from .types import UNSET, RadianceCapabilityManifest, RadianceParameterDefinition
+
+SUPPORTED_SCHEMA_VERSION = 1
+
+_PARAMETER_KEYS = ("parameters", "parameter_definitions", "parameterDefinitions")
+_CAPABILITY_KEYS = ("capabilities-cache", "capabilities_cache", "capabilities")
+_SCHEMA_KEYS = ("schema_version", "schemaVersion")
+_RESERVED_KEYS = frozenset(
+    {
+        *_PARAMETER_KEYS,
+        *_CAPABILITY_KEYS,
+        *_SCHEMA_KEYS,
+        "model",
+        "version",
+    }
+)
+_MISSING = object()
+
+_TYPE_ALIASES = {
+    "str": "string",
+    "string": "string",
+    "text": "string",
+    "prompt": "string",
+    "int": "integer",
+    "integer": "integer",
+    "float": "number",
+    "double": "number",
+    "number": "number",
+    "bool": "boolean",
+    "boolean": "boolean",
+    "enum": "enum",
+    "choice": "enum",
+    "list": "array",
+    "array": "array",
+    "dict": "object",
+    "object": "object",
+    "image": "image",
+    "video": "video",
+    "audio": "audio",
+    "lora": "lora",
+    "mask": "mask",
+    "reference": "reference",
+    "size": "size",
+    "aspect_ratio": "aspect_ratio",
+    "sampler": "sampler",
+    "schedule": "schedule",
+}
+_SUPPORTED_TYPES = frozenset(_TYPE_ALIASES.values())
+_STRING_TYPES = frozenset(
+    {"string", "size", "aspect_ratio", "sampler", "schedule"}
+)
+_NUMERIC_TYPES = frozenset({"integer", "number"})
+
+
+def _get(
+    mapping: Mapping[str, object], *keys: str, default: object = _MISSING
+) -> object:
+    for key in keys:
+        if key in mapping:
+            return mapping[key]
+    return default
+
+
+def _collect_sources(raw: Mapping[str, object]) -> list[Mapping[str, object]]:
+    """Return nested capability payloads before their containing payload."""
+
+    sources: list[Mapping[str, object]] = []
+    seen: set[int] = set()
+
+    def visit(source: Mapping[str, object]) -> None:
+        identity = id(source)
+        if identity in seen:
+            return
+        seen.add(identity)
+        for key in _CAPABILITY_KEYS:
+            nested = source.get(key)
+            if isinstance(nested, Mapping):
+                visit(nested)
+        sources.append(source)
+
+    visit(raw)
+    return sources
+
+
+def _looks_like_parameter_mapping(
+    source: Mapping[str, object],
+) -> bool:
+    if not source or any(key in _RESERVED_KEYS for key in source):
+        return False
+    return all(isinstance(value, Mapping) for value in source.values())
+
+
+def _find_parameter_container(
+    sources: list[Mapping[str, object]],
+) -> tuple[Mapping[str, object], object]:
+    for source in sources:
+        for key in _PARAMETER_KEYS:
+            if key in source:
+                return source, source[key]
+        for key in _CAPABILITY_KEYS:
+            value = source.get(key)
+            if (
+                isinstance(value, (list, tuple))
+                and value
+                and all(isinstance(item, Mapping) for item in value)
+            ):
+                return source, value
+    for source in sources:
+        if _looks_like_parameter_mapping(source):
+            return source, source
+    raise ValueError("capability manifest is missing parameters")
+
+
+def _extract_capabilities(
+    sources: list[Mapping[str, object]],
+) -> dict[str, bool]:
+    flags: dict[str, bool] = {}
+    for source in sources:
+        for key in _CAPABILITY_KEYS:
+            value = source.get(key)
+            if isinstance(value, Mapping):
+                for name, enabled in value.items():
+                    if not isinstance(name, str) or not name.strip():
+                        raise ValueError("capability flag names must be non-empty strings")
+                    if name in _PARAMETER_KEYS or name in _SCHEMA_KEYS:
+                        continue
+                    # Nested mappings hold parameter definitions or provider
+                    # limits, not boolean feature flags.
+                    if isinstance(enabled, Mapping):
+                        continue
+                    if isinstance(enabled, bool):
+                        flags.setdefault(name, enabled)
+            elif isinstance(value, (list, tuple)):
+                if all(isinstance(item, Mapping) for item in value):
+                    continue
+                for name in value:
+                    if not isinstance(name, str) or not name.strip():
+                        raise ValueError(
+                            "capability flag names must be non-empty strings"
+                        )
+                    flags.setdefault(name, True)
+        for name, enabled in source.items():
+            if isinstance(enabled, bool) and name not in _RESERVED_KEYS:
+                flags.setdefault(name, enabled)
+    return flags
+
+
+def _schema_version(sources: list[Mapping[str, object]]) -> int:
+    value: object = _MISSING
+    for source in sources:
+        value = _get(source, *_SCHEMA_KEYS)
+        if value is not _MISSING:
+            break
+    if value is _MISSING:
+        return SUPPORTED_SCHEMA_VERSION
+    if type(value) is not int or value != SUPPORTED_SCHEMA_VERSION:
+        raise ValueError(f"unsupported schema version: {value!r}")
+    return value
+
+
+def _boolean(value: object, label: str) -> bool:
+    if type(value) is not bool:
+        raise ValueError(f"{label} must be a boolean")
+    return value
+
+
+def _normalize_advanced(definition: Mapping[str, object], name: str) -> bool:
+    value = _get(definition, "advanced", "is_advanced", "isAdvanced")
+    if value is not _MISSING:
+        return _boolean(value, f"parameter {name!r} advanced metadata")
+    placement = _get(definition, "placement", "section", default="basic")
+    if not isinstance(placement, str):
+        raise ValueError(f"parameter {name!r} placement must be a string")
+    normalized = placement.strip().lower()
+    if normalized in {"advanced", "advanced_settings"}:
+        return True
+    if normalized in {"basic", "essential", "default"}:
+        return False
+    raise ValueError(f"parameter {name!r} has unknown placement {placement!r}")
+
+
+def _normalize_choices(definition: Mapping[str, object], name: str) -> tuple[object, ...]:
+    value = _get(definition, "choices", "enum", "values")
+    if value is _MISSING:
+        return ()
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"parameter {name!r} choices must be a list")
+    return tuple(value)
+
+
+def _normalize_dependencies(
+    definition: Mapping[str, object], name: str
+) -> tuple[str, ...]:
+    value = _get(definition, "depends_on", "dependsOn", "dependencies")
+    if value is _MISSING:
+        return ()
+    if isinstance(value, str):
+        return (value,)
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"parameter {name!r} dependencies must be a list")
+    return tuple(value)
+
+
+def _normalize_parameter(
+    name: str, definition: Mapping[str, object]
+) -> RadianceParameterDefinition:
+    raw_type = _get(definition, "type", "data_type", "dataType", "kind")
+    if not isinstance(raw_type, str) or not raw_type.strip():
+        raise ValueError(f"parameter {name!r} is missing a data type")
+    normalized_type = raw_type.strip().lower().replace("-", "_")
+    data_type = _TYPE_ALIASES.get(normalized_type)
+    if data_type is None:
+        raise ValueError(f"parameter {name!r} has unsupported type {raw_type!r}")
+
+    api_field = _get(
+        definition, "api_field", "apiField", "request_field", "requestField", "field"
+    )
+    if api_field is _MISSING or api_field is None:
+        api_field = name
+    if not isinstance(api_field, str) or not api_field.strip():
+        raise ValueError(f"parameter {name!r} has an invalid API field")
+
+    required = _boolean(
+        _get(definition, "required", default=False),
+        f"parameter {name!r} required metadata",
+    )
+    nullable = _boolean(
+        _get(definition, "nullable", "allow_null", "allowNull", default=False),
+        f"parameter {name!r} nullable metadata",
+    )
+    default = _get(definition, "default", "defaultValue")
+    if default is _MISSING:
+        default = UNSET
+
+    minimum = _get(definition, "minimum", "min", "min_value", "minValue")
+    maximum = _get(definition, "maximum", "max", "max_value", "maxValue")
+    if minimum is _MISSING:
+        minimum = None
+    if maximum is _MISSING:
+        maximum = None
+
+    return RadianceParameterDefinition(
+        name=name,
+        data_type=data_type,
+        api_field=api_field,
+        required=required,
+        default=default,
+        minimum=minimum,
+        maximum=maximum,
+        choices=_normalize_choices(definition, name),
+        advanced=_normalize_advanced(definition, name),
+        depends_on=_normalize_dependencies(definition, name),
+        nullable=nullable,
+    )
+
+
+def _parameter_entries(value: object) -> list[tuple[str, Mapping[str, object]]]:
+    entries: list[tuple[str, Mapping[str, object]]] = []
+    if isinstance(value, Mapping):
+        for name, definition in value.items():
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("parameter mapping keys must be non-empty strings")
+            if not isinstance(definition, Mapping):
+                raise ValueError(f"parameter {name!r} metadata must be a mapping")
+            explicit_name = _get(definition, "name")
+            if explicit_name is not _MISSING and explicit_name != name:
+                raise ValueError(f"parameter {name!r} has a conflicting name")
+            entries.append((name, definition))
+        return entries
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            if not isinstance(item, Mapping):
+                raise ValueError("parameter list entries must be mappings")
+            name = _get(item, "name", "id", "key", "parameter")
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("parameter list entries require a non-empty name")
+            entries.append((name, item))
+        return entries
+    raise ValueError("capability parameters must be a mapping or a list")
+
+
+def normalize_capability_manifest(
+    model: str, raw: Mapping[str, object]
+) -> RadianceCapabilityManifest:
+    """Convert a Radiance capability payload into VLO's versioned contract."""
+
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError("capability manifest model must be a non-empty string")
+    if not isinstance(raw, Mapping):
+        raise TypeError("raw capability manifest must be a mapping")
+
+    sources = _collect_sources(raw)
+    _, raw_parameters = _find_parameter_container(sources)
+    parameters = tuple(
+        _normalize_parameter(name, definition)
+        for name, definition in _parameter_entries(raw_parameters)
+    )
+    manifest = RadianceCapabilityManifest(
+        model=model,
+        schema_version=_schema_version(sources),
+        parameters=parameters,
+        capabilities=_extract_capabilities(sources),
+    )
+    validate_capability_manifest(manifest)
+    return manifest
+
+
+def _is_finite_number(value: object) -> bool:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+def _validate_scalar(value: object, data_type: str, label: str) -> None:
+    valid = True
+    if data_type in _STRING_TYPES:
+        valid = isinstance(value, str)
+    elif data_type == "integer":
+        valid = type(value) is int
+    elif data_type == "number":
+        valid = _is_finite_number(value)
+    elif data_type == "boolean":
+        valid = type(value) is bool
+    elif data_type == "array":
+        valid = isinstance(value, (list, tuple))
+    elif data_type == "object":
+        valid = isinstance(value, Mapping)
+    # Enum values are checked against their declared choices, and media or
+    # provider-specific values are intentionally left to the request builder.
+    if not valid:
+        raise ValueError(f"{label} does not match {data_type}")
+
+
+def _validate_choices(parameter: RadianceParameterDefinition) -> None:
+    choices = parameter.choices
+    if not isinstance(choices, (list, tuple)):
+        raise ValueError(f"parameter {parameter.name!r} choices must be a sequence")
+    if parameter.data_type == "enum" and not choices:
+        raise ValueError(f"enum parameter {parameter.name!r} requires choices")
+    for index, choice in enumerate(choices):
+        if choice is None:
+            if not parameter.nullable:
+                raise ValueError(
+                    f"parameter {parameter.name!r} has a null choice but is not nullable"
+                )
+        else:
+            _validate_scalar(
+                choice, parameter.data_type, f"parameter {parameter.name!r} choice"
+            )
+        if choice in choices[:index]:
+            raise ValueError(f"parameter {parameter.name!r} has duplicate choices")
+
+
+def _validate_parameter(parameter: RadianceParameterDefinition) -> None:
+    if not isinstance(parameter.name, str) or not parameter.name.strip():
+        raise ValueError("parameter names must be non-empty strings")
+    if parameter.data_type not in _SUPPORTED_TYPES:
+        raise ValueError(
+            f"parameter {parameter.name!r} has unsupported type {parameter.data_type!r}"
+        )
+    if not isinstance(parameter.api_field, str) or not parameter.api_field.strip():
+        raise ValueError(f"parameter {parameter.name!r} has an invalid API field")
+    for label, value in (
+        ("required", parameter.required),
+        ("advanced", parameter.advanced),
+        ("nullable", parameter.nullable),
+    ):
+        _boolean(value, f"parameter {parameter.name!r} {label} metadata")
+
+    minimum = parameter.minimum
+    maximum = parameter.maximum
+    if parameter.data_type not in _NUMERIC_TYPES and (
+        minimum is not None or maximum is not None
+    ):
+        raise ValueError(f"parameter {parameter.name!r} has bounds on a non-numeric type")
+    for label, bound in (("minimum", minimum), ("maximum", maximum)):
+        if bound is not None and not _is_finite_number(bound):
+            raise ValueError(f"parameter {parameter.name!r} has an invalid {label}")
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            f"parameter {parameter.name!r} minimum exceeds its maximum"
+        )
+
+    _validate_choices(parameter)
+    default = parameter.default
+    if default is not UNSET:
+        if default is None:
+            if not parameter.nullable:
+                raise ValueError(
+                    f"parameter {parameter.name!r} has a null default but is not nullable"
+                )
+        else:
+            _validate_scalar(
+                default, parameter.data_type, f"parameter {parameter.name!r} default"
+            )
+            if parameter.choices and default not in parameter.choices:
+                raise ValueError(
+                    f"parameter {parameter.name!r} default is not an allowed choice"
+                )
+            if parameter.data_type in _NUMERIC_TYPES:
+                if minimum is not None and default < minimum:
+                    raise ValueError(
+                        f"parameter {parameter.name!r} default is below its minimum"
+                    )
+                if maximum is not None and default > maximum:
+                    raise ValueError(
+                        f"parameter {parameter.name!r} default exceeds its maximum"
+                    )
+
+    if not isinstance(parameter.depends_on, (list, tuple)):
+        raise ValueError(f"parameter {parameter.name!r} dependencies must be a sequence")
+    for dependency in parameter.depends_on:
+        if not isinstance(dependency, str) or not dependency.strip():
+            raise ValueError(
+                f"parameter {parameter.name!r} has an invalid dependency name"
+            )
+
+
+def _validate_dependencies(
+    parameters: tuple[RadianceParameterDefinition, ...],
+) -> None:
+    by_name = {parameter.name: parameter for parameter in parameters}
+    for parameter in parameters:
+        for dependency in parameter.depends_on:
+            if dependency == parameter.name:
+                raise ValueError(f"parameter {parameter.name!r} depends on itself")
+            if dependency not in by_name:
+                raise ValueError(
+                    f"parameter {parameter.name!r} has unknown dependency {dependency!r}"
+                )
+
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(name: str) -> None:
+        if name in visiting:
+            raise ValueError("capability parameter dependencies contain a cycle")
+        if name in visited:
+            return
+        visiting.add(name)
+        for dependency in by_name[name].depends_on:
+            visit(dependency)
+        visiting.remove(name)
+        visited.add(name)
+
+    for name in by_name:
+        visit(name)
+
+
+def validate_capability_manifest(manifest: RadianceCapabilityManifest) -> None:
+    """Raise ``ValueError`` when a manifest cannot safely drive UI controls."""
+
+    if not isinstance(manifest, RadianceCapabilityManifest):
+        raise TypeError("manifest must be a RadianceCapabilityManifest")
+    if not isinstance(manifest.model, str) or not manifest.model.strip():
+        raise ValueError("capability manifest model must be a non-empty string")
+    if type(manifest.schema_version) is not int or (
+        manifest.schema_version != SUPPORTED_SCHEMA_VERSION
+    ):
+        raise ValueError(f"unsupported schema version: {manifest.schema_version!r}")
+    if not isinstance(manifest.parameters, tuple):
+        raise ValueError("capability manifest parameters must be a tuple")
+    if not isinstance(manifest.capabilities, Mapping):
+        raise ValueError("capability manifest flags must be a mapping")
+    for name, enabled in manifest.capabilities.items():
+        if not isinstance(name, str) or not name.strip() or type(enabled) is not bool:
+            raise ValueError("capability flags must map names to booleans")
+
+    names: set[str] = set()
+    api_fields: set[str] = set()
+    for parameter in manifest.parameters:
+        if not isinstance(parameter, RadianceParameterDefinition):
+            raise TypeError("manifest parameters must be parameter definitions")
+        _validate_parameter(parameter)
+        if parameter.name in names:
+            raise ValueError(f"duplicate parameter name {parameter.name!r}")
+        if parameter.api_field in api_fields:
+            raise ValueError(f"duplicate API field {parameter.api_field!r}")
+        names.add(parameter.name)
+        api_fields.add(parameter.api_field)
+    _validate_dependencies(manifest.parameters)
+
+
+_CACHE_LOCK = RLock()
+_MANIFEST_CACHE: dict[str, RadianceCapabilityManifest] = {}
+_ACTIVE_MODEL: str | None = None
+
+
+def cache_capability_manifest(manifest: RadianceCapabilityManifest) -> None:
+    """Cache a manifest and invalidate the previously active model."""
+
+    global _ACTIVE_MODEL
+    validate_capability_manifest(manifest)
+    with _CACHE_LOCK:
+        if _ACTIVE_MODEL is not None and _ACTIVE_MODEL != manifest.model:
+            _MANIFEST_CACHE.pop(_ACTIVE_MODEL, None)
+        _MANIFEST_CACHE[manifest.model] = manifest
+        _ACTIVE_MODEL = manifest.model
+
+
+def get_cached_capability_manifest(
+    model: str,
+) -> RadianceCapabilityManifest | None:
+    """Return a manifest only while its model is the active model."""
+
+    with _CACHE_LOCK:
+        if _ACTIVE_MODEL != model:
+            return None
+        return _MANIFEST_CACHE.get(model)
+
+
+def invalidate_capability_manifest(model: str | None = None) -> None:
+    """Invalidate one model, or the whole cache when no model is supplied."""
+
+    global _ACTIVE_MODEL
+    with _CACHE_LOCK:
+        if model is None:
+            _MANIFEST_CACHE.clear()
+            _ACTIVE_MODEL = None
+            return
+        _MANIFEST_CACHE.pop(model, None)
+        if _ACTIVE_MODEL == model:
+            _ACTIVE_MODEL = None
+
+
+def clear_capability_manifest_cache() -> None:
+    """Explicit cache-reset seam for application lifecycle and tests."""
+
+    invalidate_capability_manifest()
+
+
+__all__ = [
+    "SUPPORTED_SCHEMA_VERSION",
+    "RadianceCapabilityManifest",
+    "RadianceParameterDefinition",
+    "cache_capability_manifest",
+    "clear_capability_manifest_cache",
+    "get_cached_capability_manifest",
+    "invalidate_capability_manifest",
+    "normalize_capability_manifest",
+    "validate_capability_manifest",
+]
