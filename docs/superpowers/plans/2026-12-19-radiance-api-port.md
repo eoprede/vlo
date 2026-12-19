@@ -86,9 +86,9 @@
 - Test: `backend/tests/test_radiance_provider.py`
 - Test: `backend/tests/test_radiance_router.py`
 
-**Interfaces:** Consumes Tasks 1–2. Produces `RadianceDeliveryEvent`, provider functions, and `resolve_media_inputs(references: Iterable[RadianceAssetReference]) -> list[ResolvedRadianceMedia]`, which resolves and validates VLO asset IDs while preserving order and distinct media kinds. Adds `/radiance/models`, `/radiance/capabilities`, `/radiance/capabilities/refresh`, `/radiance/generate`, `/radiance/cancel`, and `/radiance/jobs` routes, configurable `RADIANCE_URL`, and a provider-neutral delivery service.
+**Interfaces:** Consumes Tasks 1–2. Produces `RadianceDeliveryEvent`, provider functions, and `resolve_media_inputs(references: Iterable[RadianceAssetReference]) -> list[ResolvedRadianceMedia]`, implemented in `media.py` rather than `provider.py`, which resolves and validates VLO asset IDs while preserving order and distinct media kinds. Adds `/radiance/models`, `/radiance/capabilities`, `/radiance/capabilities/refresh`, `/radiance/generate`, `/radiance/cancel`, and `/radiance/jobs` routes, configurable `RADIANCE_URL`, and a provider-neutral delivery service. Generates a unique backend `instance_id` at startup and exposes it through `/radiance/jobs` and the generation-delivery WebSocket handshake. Capability-cache refresh and cold-model initialization remain separate operations; VLO uses Radiance's documented model-load operation only when available and authorized.
 
-- [ ] Write failing provider and router tests for image generation, image editing, ordered asset-ID-to-multipart transport, video submission, capability refresh, and normalized delivery events.
+- [ ] Write failing provider and router tests for image generation, image editing, nonexistent asset IDs, unsupported media types, missing files, incorrect media-kind mappings, ordered asset-ID-to-multipart transport, valid multipart fields, video submission, capability refresh versus cold-model initialization, backend instance-ID handshake, and normalized delivery events.
 - [ ] Run `backend/.venv/bin/python -m pytest backend/tests/test_radiance_provider.py backend/tests/test_radiance_router.py -q`; expected: FAIL.
 - [ ] Implement the provider, routes, configuration, and router registration; rerun both tests; expected: PASS.
 - [ ] Commit the backend generation path.
@@ -104,9 +104,9 @@
 - Modify: `backend/routers/generation_delivery.py`
 - Test: `backend/tests/test_radiance_jobs.py`
 
-**Interfaces:** Produces normalized generation states, `GenerationManifest`, and `GenerationQueue` with `enqueue(request: RadianceGenerationRequest) -> str`, `cancel(generation_id: str) -> None`, and `snapshot() -> GenerationQueueStatus`. The queue defaults to one active generation with a configurable pending limit. Active jobs are tracked for status and cancellation without durable recovery; manifests contain submitted, overridden, and Radiance-reported resolved parameters.
+**Interfaces:** Produces normalized generation states, `GenerationManifest`, and `GenerationQueue` with `enqueue(request: RadianceGenerationRequest) -> str`, `cancel(generation_id: str) -> None`, and `snapshot() -> GenerationQueueStatus`. The queue defaults to one active generation with a configurable pending limit, preserves FIFO ordering across image generation, image editing, and video generation, explicitly rejects a full pending queue, and removes cancelled queued requests without submitting them to Radiance. Active jobs are tracked for status and cancellation without durable recovery; manifests contain submitted, overridden, and Radiance-reported resolved parameters.
 
-- [ ] Write failing tests for video state transitions and progress, immediate download and atomic finalization, queued and active cancellation, queue limits and status, failure handling, interrupted image SSE, restart with an unfinished generation, successful generation manifest persistence, and expired or unavailable output.
+- [ ] Write failing tests for video state transitions and progress, immediate download and atomic finalization, FIFO ordering, full-queue rejection, queued cancellation without Radiance submission, queued and active cancellation, queue limits and status, failure handling, interrupted image SSE, restart with an unfinished generation, backend instance-ID changes, successful generation manifest persistence, and expired or unavailable output.
 - [ ] Run `backend/.venv/bin/python -m pytest backend/tests/test_radiance_jobs.py -q`; expected: FAIL.
 - [ ] Implement active lifecycle management, the bounded request queue, interruption handling, download finalization, and provenance; rerun the test; expected: PASS.
 - [ ] Commit the generation lifecycle and provenance contract.
@@ -133,7 +133,7 @@
 **Interfaces:** Defines `RadianceCapabilityManifest`, `RadianceDeliveryEvent`, and `RadianceGenerationController` types. Produces `useRadianceGeneration(): RadianceGenerationController`, model-driven controls, ordered reference selection, queue status, and cancellation without direct browser calls to Radiance. Consumes VLO’s `/radiance/*` routes and the normalized generation-delivery socket.
 
 - [ ] Install frontend dependencies reproducibly with `npm ci --prefix frontend`.
-- [ ] Write failing component and hook tests for capability-driven controls, Advanced grouping, ordered asset IDs without filesystem paths, capability-unavailable loading and refresh, model-switch invalidation in the React component, queue status, and cancellation of queued and active requests.
+- [ ] Write failing component and hook tests for capability-driven controls, Advanced grouping, ordered asset IDs without filesystem paths, capability-unavailable loading and refresh, model-switch invalidation in the React component, backend instance-ID changes, browser reload behavior, queue status, and cancellation of queued and active requests.
 - [ ] Run `npm run test:run --prefix frontend -- src/features/generation/components/__tests__/RadianceGenerationPanel.test.tsx src/features/generation/components/__tests__/ReferenceAssetPicker.test.tsx src/features/generation/hooks/__tests__/useRadianceGeneration.test.ts`; expected: FAIL.
 - [ ] Implement the UI, API client, hook, barrel exports, and `GenerationPanel` integration; rerun the focused tests; expected: PASS.
 - [ ] Commit the native generation UI.
@@ -165,7 +165,7 @@
 
 **Interfaces:** Opt-in tests use `RADIANCE_URL`; expensive video tests additionally require `RADIANCE_LIVE_VIDEO=1`. The standalone `backend/scripts/validate_radiance.py` script remains available.
 
-- [ ] Add opt-in tests for actual Qwen image generation and editing, SSE partial images, ordered multipart references, cancellation, cold-model initialization, and model swaps after the required models are installed.
+- [ ] Add opt-in tests for actual Qwen image generation and editing, SSE partial images, ordered multipart references, cancellation, capability-cache refresh versus cold-model initialization, and model swaps after the required models are installed.
 - [ ] Add separately gated video tests for progress, completion, and download.
 - [ ] With `RADIANCE_URL` unset, run `backend/.venv/bin/python -m pytest backend/tests/test_radiance_live.py backend/tests/test_radiance_live_video.py -q`; expected: SKIP.
 - [ ] Run against deployed Radiance with `RADIANCE_URL=http://192.168.1.110:8000/` and `RADIANCE_LIVE_VIDEO=1` for video tests; expected: PASS before final acceptance.
@@ -181,9 +181,9 @@
 - Test: Update or remove ComfyUI-specific generation tests without deleting unrelated service tests.
 
 - [ ] Remove remaining ComfyUI generation wiring and obsolete replay paths while preserving unrelated services.
-- [ ] Install full backend development dependencies with `uv pip install --python backend/.venv/bin/python -e "backend[dev]"` before the full backend suite.
+- [ ] Install full backend development dependencies from the backend directory with `cd backend && uv pip install --python .venv/bin/python -e ".[dev]"` before the full backend suite.
 - [ ] Run a backend startup smoke test and `npm run build --prefix frontend` for production build and type checking.
-- [ ] Audit `git grep -n -i comfyui -- backend frontend/src/features/generation`; expected: no remaining runtime or protocol dependencies, with any legacy metadata matches explicitly justified.
+- [ ] Audit `git grep -n -i comfyui -- backend frontend`; expected: no remaining runtime or protocol dependencies, with any legacy metadata or intentional documentation matches explicitly justified.
 - [ ] Run `npm run test:run --prefix frontend`, `npm run test:backend`, and `npm run check:extension-surface`.
 - [ ] Expected: PASS. Do not claim a green full frontend suite while the known `TextureOutputEncoder` baseline timeout remains unresolved.
 - [ ] Commit the completed Radiance-only port.
