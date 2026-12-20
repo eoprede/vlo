@@ -102,6 +102,7 @@ export default defineConfig(({ mode }) => {
     "/sam-audio",
     "/beats",
     "/radiance",
+    "/workflows",
     "/extensions",
     "/projects",
     "/static",

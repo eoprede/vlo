@@ -32,10 +32,13 @@ import type {
 } from "../radiance/types";
 import { ReferenceAssetPicker } from "./ReferenceAssetPicker";
 import { GenerationExtensionHosts } from "./GenerationExtensionHosts";
+import type { WorkflowRules } from "../services/workflowRules";
 
 export interface RadianceGenerationPanelProps {
   controller?: RadianceGenerationController;
   onExit?: () => void;
+  workflowId?: string | null;
+  workflowRules?: WorkflowRules | null;
 }
 
 const GenerationJobRow = styled(Box)(({ theme }) => ({
@@ -325,9 +328,13 @@ function GenerationJobList({
 function RadianceGenerationPanelView({
   controller,
   onExit,
+  workflowId,
+  workflowRules,
 }: {
   controller: RadianceGenerationController;
   onExit?: () => void;
+  workflowId?: string | null;
+  workflowRules?: WorkflowRules | null;
 }) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const modelManifest = controller.manifest?.model === controller.selectedModel
@@ -523,22 +530,52 @@ function RadianceGenerationPanelView({
         </Box>
       ) : null}
       <GenerationJobList jobs={controller.jobs} onCancel={(generationId) => void controller.cancel(generationId)} />
-      <GenerationExtensionHosts controller={controller} />
+      <GenerationExtensionHosts
+        controller={controller}
+        workflowId={workflowId}
+        workflowRules={workflowRules}
+      />
     </Box>
   );
 }
 
-function ConnectedRadianceGenerationPanel({ onExit }: { onExit?: () => void }) {
+function ConnectedRadianceGenerationPanel({
+  onExit,
+  workflowId,
+  workflowRules,
+}: Omit<RadianceGenerationPanelProps, "controller">) {
   const controller = useRadianceGeneration();
-  return <RadianceGenerationPanelView controller={controller} onExit={onExit} />;
+  return (
+    <RadianceGenerationPanelView
+      controller={controller}
+      onExit={onExit}
+      workflowId={workflowId}
+      workflowRules={workflowRules}
+    />
+  );
 }
 
 export function RadianceGenerationPanel({
   controller,
   onExit,
+  workflowId,
+  workflowRules,
 }: RadianceGenerationPanelProps) {
   if (controller) {
-    return <RadianceGenerationPanelView controller={controller} onExit={onExit} />;
+    return (
+      <RadianceGenerationPanelView
+        controller={controller}
+        onExit={onExit}
+        workflowId={workflowId}
+        workflowRules={workflowRules}
+      />
+    );
   }
-  return <ConnectedRadianceGenerationPanel onExit={onExit} />;
+  return (
+    <ConnectedRadianceGenerationPanel
+      onExit={onExit}
+      workflowId={workflowId}
+      workflowRules={workflowRules}
+    />
+  );
 }

@@ -233,6 +233,8 @@
 /frontend/src/features/generation/components/GenerationExtensionHosts.tsx extension-surface=adapter
 /frontend/src/features/generation/components/ReferenceAssetPicker.tsx extension-surface=adapter
 /frontend/src/features/generation/hooks/useRadianceGeneration.ts extension-surface=adapter
+/frontend/src/features/generation/hooks/useWorkflowRules.ts extension-surface=adapter
+/frontend/src/features/generation/services/workflowRulesApi.ts extension-surface=adapter
 /frontend/src/features/generation/pipeline/postprocessors/importAssets.ts extension-surface=adapter
 /frontend/src/features/generation/utils/radianceOutputImport.ts extension-surface=adapter
 /frontend/src/features/generation/store/jobStoreState.ts extension-surface=adapter
@@ -242,6 +244,7 @@
 /frontend/src/features/generation/radiance/capabilities.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/session.ts extension-surface=adapter
 /backend/routers/radiance.py extension-surface=adapter
+/backend/routers/workflows.py extension-surface=adapter
 /backend/services/radiance/jobs.py extension-surface=adapter
 # Clone-time effect application (§N2b). The bridge decides which node ids are
 # addressable and which writes fail closed, so it defines what the effect union

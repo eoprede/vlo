@@ -28,6 +28,7 @@ from routers.extensions import (
 from routers.generation_delivery import router as generation_delivery_router
 from routers.radiance import router as radiance_router
 from routers.runtime_capabilities import router as runtime_capabilities_router
+from routers.workflows import router as workflows_router
 from routers.sam2 import router as sam2_router
 from routers.sam_audio import router as sam_audio_router
 from routers.beats import router as beats_router
@@ -96,6 +97,7 @@ app.include_router(radiance_router)
 app.include_router(extensions_router)
 app.include_router(app_settings_router)
 app.include_router(runtime_capabilities_router)
+app.include_router(workflows_router)
 app.include_router(app_lifecycle_router)
 
 

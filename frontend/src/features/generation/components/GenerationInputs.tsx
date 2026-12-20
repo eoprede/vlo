@@ -504,7 +504,9 @@ function buildRenderableSections(
 
   sections.forEach((section, index) => {
     const sectionId = normalizeSectionId(section.id);
-    if (sectionId && section.extension) {
+    // Empty selected sections must participate in the same workflow ordering
+    // as sections with controls so their extension anchors stay in place.
+    if (sectionId) {
       ensureSection(
         sectionId,
         inputBlocks.length + widgetGroups.length + index,
@@ -539,10 +541,12 @@ function buildRenderableSections(
         defaultOpen,
         hasExplicitDefinition,
         renderAsPanel:
-          section.widgetGroups.length > 0 ||
           sectionId === "settings" ||
-          !isDefaultSectionId(sectionId) ||
-          hasExplicitDefinition,
+          Boolean(explicitSection?.extension) ||
+          ((section.blocks.length > 0 || section.widgetGroups.length > 0) &&
+            (section.widgetGroups.length > 0 ||
+              !isDefaultSectionId(sectionId) ||
+              hasExplicitDefinition)),
         blocks: section.blocks,
         widgetGroups: section.widgetGroups,
         extension: explicitSection?.extension ?? null,
@@ -660,23 +664,9 @@ export const GenerationInputs = memo(function GenerationInputs({
                 { kind: "anchor" as const, sectionId: section.id, edge: "after" as const },
               ],
       );
-      const renderedSectionIds = new Set(
-        renderableSections.map((section) => section.id),
-      );
-      for (const section of sections) {
-        const sectionId = normalizeSectionId(section.id);
-        if (!sectionId || renderedSectionIds.has(sectionId)) continue;
-        // Workflow rules can select an empty native section. It has no panel
-        // chrome to render, but its extension anchors still need a home.
-        items.push(
-          { kind: "anchor", sectionId, edge: "before" },
-          { kind: "anchor", sectionId, edge: "after" },
-        );
-        renderedSectionIds.add(sectionId);
-      }
       return items;
     },
-    [renderableSections, sections],
+    [renderableSections],
   );
   // A loader switched off through its bypass choice takes the rest of its
   // node's controls with it: they configure a node this run leaves out.

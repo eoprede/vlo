@@ -3,6 +3,7 @@ import { GenerationInputs } from "./GenerationInputs";
 import { generationPanelSectionRegistry } from "../services/GenerationPanelSectionRegistry";
 import {
   createDefaultWorkflowRules,
+  type WorkflowRules,
   type WorkflowSection,
 } from "../services/workflowRules";
 import { generationSessionService } from "../services/GenerationSessionService";
@@ -31,8 +32,12 @@ const noop = () => undefined;
 /** Mount extension bodies and publish the native generation session. */
 export function GenerationExtensionHosts({
   controller,
+  workflowId,
+  workflowRules,
 }: {
   controller: RadianceGenerationController;
+  workflowId?: string | null;
+  workflowRules?: WorkflowRules | null;
 }) {
   const revision = useSyncExternalStore(
     subscribeToPanelSections,
@@ -44,9 +49,13 @@ export function GenerationExtensionHosts({
     getUiSlotRevision,
     getUiSlotRevision,
   );
-  const activeWorkflowRules = useGenerationStore(
+  const storedWorkflowRules = useGenerationStore(
     (state) => state.activeWorkflowRules,
   );
+  const activeWorkflowRules =
+    workflowRules === undefined ? storedWorkflowRules : workflowRules;
+  const resolvedWorkflowId =
+    workflowId === undefined ? controller.selectedModel || null : workflowId;
   const assets = useAssetStore((state) => state.assets);
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
@@ -123,7 +132,7 @@ export function GenerationExtensionHosts({
       <GenerationInputs
         inputs={[]}
         sections={sections}
-        workflowId={controller.selectedModel || null}
+        workflowId={resolvedWorkflowId}
         textValues={{}}
         onTextValueCommit={noop}
         mediaInputs={{}}
