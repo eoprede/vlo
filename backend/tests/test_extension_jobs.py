@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,8 @@ async def _wait_for_terminal(
     extension_id: str,
     job_id: str,
 ):
-    for _attempt in range(200):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
         snapshot = manager.get(extension_id, job_id)
         if snapshot.status in ("succeeded", "failed", "cancelled"):
             return snapshot
@@ -188,37 +190,39 @@ def test_job_timeout_is_terminal_and_requests_cooperative_stop(
             ExtensionJobArtifactStore(tmp_path / "artifacts")
         )
 
-        async def run(context, _value: object) -> object:
-            while True:
-                context.raise_if_cancelled()
-                await asyncio.sleep(0.01)
+        try:
+            async def run(context, _value: object) -> object:
+                while True:
+                    context.raise_if_cancelled()
+                    await asyncio.sleep(0.01)
 
-        manager.register_extension(
-            "example.timeout",
-            "1.0.0",
-            (
-                BackendJobDefinition(
-                    id="slow",
-                    label="Slow",
-                    run=run,
-                    timeout_seconds=0.03,
+            manager.register_extension(
+                "example.timeout",
+                "1.0.0",
+                (
+                    BackendJobDefinition(
+                        id="slow",
+                        label="Slow",
+                        run=run,
+                        timeout_seconds=0.03,
+                    ),
                 ),
-            ),
-        )
-        submitted = await manager.submit("example.timeout", "slow", {})
-        completed = await _wait_for_terminal(
-            manager,
-            "example.timeout",
-            submitted.identity.job_id,
-        )
+            )
+            submitted = await manager.submit("example.timeout", "slow", {})
+            completed = await _wait_for_terminal(
+                manager,
+                "example.timeout",
+                submitted.identity.job_id,
+            )
 
-        assert completed.status == "failed"
-        assert completed.message == "Timed out"
-        assert "0.03 second timeout" in (completed.error or "")
-        assert (await manager.list_job_types("example.timeout"))[0][
-            "timeoutSeconds"
-        ] == 0.03
-        await manager.shutdown_all()
+            assert completed.status == "failed"
+            assert completed.message == "Timed out"
+            assert "0.03 second timeout" in (completed.error or "")
+            assert (await manager.list_job_types("example.timeout"))[0][
+                "timeoutSeconds"
+            ] == 0.03
+        finally:
+            await manager.shutdown_all()
 
     asyncio.run(scenario())
 

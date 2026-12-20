@@ -275,6 +275,8 @@ def test_unwritable_cache_directory_blocks_the_capability(
     fake_environment: _FakeEnvironment,
     capability_dirs: dict[str, Path],
 ) -> None:
+    if os.name == "nt":
+        pytest.skip("Windows does not enforce POSIX directory permission bits")
     if os.geteuid() == 0:
         pytest.skip("root ignores directory permissions")
 
