@@ -108,6 +108,7 @@ export default defineConfig(({ mode }) => {
     "/api",
     "/prompt",
     "/queue",
+    "/radiance",
     "/view",
     "/upload",
     "/object_info",

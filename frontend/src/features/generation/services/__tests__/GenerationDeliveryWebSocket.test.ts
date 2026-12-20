@@ -137,6 +137,24 @@ describe("GenerationDeliveryWebSocket lifecycle", () => {
     vi.advanceTimersByTime(3000);
     expect(MockWebSocket.instances).toHaveLength(2); // reconnected
   });
+
+  it("advances the previous instance ID after a handshake", () => {
+    vi.useFakeTimers();
+    const client = new GenerationDeliveryWebSocket("/api", "p", "instance-old");
+    client.connect();
+    const first = latest();
+    expect(first.url).toContain("previousInstanceId=instance-old");
+    vi.mocked(parseGenerationDeliveryMessage).mockReturnValue({
+      type: "handshake",
+      data: { instance_id: "instance-new" },
+    } as never);
+    first.emit("handshake");
+    first.fireClose();
+    vi.advanceTimersByTime(3000);
+
+    expect(latest().url).toContain("previousInstanceId=instance-new");
+    expect(latest().url).not.toContain("previousInstanceId=instance-old");
+  });
 });
 
 describe("GenerationDeliveryWebSocket messaging", () => {

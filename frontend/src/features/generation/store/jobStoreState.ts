@@ -1,4 +1,5 @@
 import * as comfyApi from "../services/comfyuiApi";
+import { fetchRadianceOutputAsFile } from "../services/radianceBackendApi";
 import { clearJobEntry } from "./jobMutations";
 import type { GenerationJobState, GenerationStoreGet, GenerationStoreSet } from "./types";
 
@@ -19,12 +20,14 @@ export function buildJobStoreState(
       if (!job || !job.outputs[outputIndex]) return;
 
       const output = job.outputs[outputIndex];
-      const file = await comfyApi.fetchOutputAsFile(
-        output.filename,
-        output.subfolder,
-        output.type,
-        output.viewUrl,
-      );
+      const file = job.provider === "radiance"
+        ? await fetchRadianceOutputAsFile(output)
+        : await comfyApi.fetchOutputAsFile(
+            output.filename,
+            output.subfolder,
+            output.type,
+            output.viewUrl,
+          );
 
       const { addLocalAsset } = await import("../../userAssets");
       await addLocalAsset(file);

@@ -22,6 +22,7 @@ export type GenerationDeliveryConnectionChangeHandler = (
 export class GenerationDeliveryWebSocket {
   private readonly baseUrl: string;
   private readonly projectId: string;
+  private previousInstanceId: string | null;
   private ws: WebSocket | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private shouldReconnect = true;
@@ -35,9 +36,14 @@ export class GenerationDeliveryWebSocket {
     PreviewSequenceMetadata
   >();
 
-  constructor(baseUrl: string, projectId: string) {
+  constructor(
+    baseUrl: string,
+    projectId: string,
+    previousInstanceId: string | null = null,
+  ) {
     this.baseUrl = baseUrl;
     this.projectId = projectId;
+    this.previousInstanceId = previousInstanceId;
   }
 
   get boundProjectId(): string {
@@ -60,6 +66,9 @@ export class GenerationDeliveryWebSocket {
 
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const query = new URLSearchParams({ projectId: this.projectId });
+    if (this.previousInstanceId) {
+      query.set("previousInstanceId", this.previousInstanceId);
+    }
     const wsUrl =
       `${protocol}//${window.location.host}${this.baseUrl}` +
       `/app/generation-delivery/ws?${query.toString()}`;
@@ -95,6 +104,14 @@ export class GenerationDeliveryWebSocket {
       const message = parseGenerationDeliveryMessage(event.data);
       if (!message) {
         return;
+      }
+      if (message.type === "handshake") {
+        const instanceId = message.data.instance_id ?? message.data.instanceId;
+        if (typeof instanceId === "string") {
+          // Reconnects must identify this live backend, not the process that
+          // was current when the socket was constructed.
+          this.previousInstanceId = instanceId;
+        }
       }
       for (const handler of this.messageHandlers) {
         handler(message);

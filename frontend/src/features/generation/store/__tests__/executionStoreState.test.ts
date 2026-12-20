@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   generate: vi.fn(),
   cancelGenerations: vi.fn(),
+  cancelRadiance: vi.fn(),
   createGenerationPlan: vi.fn(),
   prepareGenerationPlan: vi.fn(),
   buildSubmittedGeneration: vi.fn(),
@@ -36,6 +37,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../services/comfyuiApi", () => ({
   generate: mocks.generate,
   cancelGenerations: mocks.cancelGenerations,
+}));
+
+vi.mock("../../services/radianceBackendApi", () => ({
+  cancelRadianceGeneration: mocks.cancelRadiance,
 }));
 
 vi.mock("../../../project", () => ({
@@ -1161,6 +1166,19 @@ describe("buildExecutionStoreState", () => {
     await harness.actions.cancelGeneration();
     expect(second.signal.aborted).toBe(true);
     expect(harness.state.generationQueue).toEqual([]);
+  });
+
+  it("cancels Radiance jobs through VLO without calling ComfyUI cancellation", async () => {
+    const jobs = new Map([
+      ["radiance-1", { id: "radiance-1", status: "running", provider: "radiance", error: null }],
+    ]);
+    const harness = createHarness({ jobs, activeJobId: "radiance-1" });
+    mocks.cancelRadiance.mockResolvedValue({ generation_id: "radiance-1", status: "cancelled" });
+
+    await harness.actions.interruptCurrentGeneration();
+
+    expect(mocks.cancelRadiance).toHaveBeenCalledWith("radiance-1");
+    expect(mocks.cancelGenerations).not.toHaveBeenCalled();
   });
 
   it("marks confirmed cancellations and preserves jobs on request failure", async () => {

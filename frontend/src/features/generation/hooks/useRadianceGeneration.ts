@@ -1,0 +1,796 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { API_BASE_URL } from "../../../config";
+import type { Asset } from "../../../types/Asset";
+import { useProjectStore } from "../../project";
+import { useAssetStore } from "../../userAssets";
+import { useGenerationStore } from "../useGenerationStore";
+import { GenerationDeliveryWebSocket } from "../services/GenerationDeliveryWebSocket";
+import type { GenerationDeliveryMessage } from "../services/generationDeliveryApi";
+import {
+  generateRadiance,
+  getRadianceCapabilities,
+  getRadianceJobs,
+  listRadianceModels,
+  refreshRadianceCapabilities,
+  cancelRadianceGeneration,
+  uploadRadianceAsset,
+  RADIANCE_BACKEND_INSTANCE_STORAGE_KEY,
+} from "../services/radianceBackendApi";
+import type {
+  RadianceCapabilityManifest,
+  RadianceDeliveryEvent,
+  RadianceGenerationController,
+  RadianceGenerationJob,
+  RadianceGenerationStatus,
+  RadianceModelInfo,
+  RadianceOperation,
+  RadianceOutput,
+  RadianceQueueSnapshot,
+  RadianceQueueStatus,
+  RadianceReferenceInput,
+} from "../radiance/types";
+import type { GenerationJob } from "../types";
+
+const RADIANCE_ACTIVE_JOBS_STORAGE_PREFIX = "vlo.radiance.activeJobs.";
+
+const STATUS_VALUES = new Set<RadianceGenerationStatus>([
+  "submitting",
+  "queued",
+  "running",
+  "streaming",
+  "partial",
+  "completed",
+  "downloading",
+  "succeeded",
+  "failed",
+  "cancelled",
+  "expired",
+  "output_unavailable",
+  "interrupted",
+]);
+const TERMINAL_STATUSES = new Set<RadianceGenerationStatus>([
+  "succeeded",
+  "failed",
+  "cancelled",
+  "expired",
+  "output_unavailable",
+  "interrupted",
+]);
+
+export interface UseRadianceGenerationOptions {
+  projectId?: string | null;
+  deliveryClient?: GenerationDeliveryWebSocket | null;
+  assets?: readonly Asset[];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Radiance request failed";
+}
+
+function readStorage(key: string): string | null {
+  try {
+    return globalThis.localStorage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    globalThis.localStorage?.setItem(key, value);
+  } catch {
+    // Storage can be unavailable in private browsing; the in-memory controller
+    // still works for the current page.
+  }
+}
+
+function normalizeStatus(value: unknown): RadianceGenerationStatus {
+  if (typeof value !== "string") return "running";
+  const normalized = value.trim().toLowerCase().replaceAll("-", "_").replaceAll(" ", "_");
+  const aliases: Record<string, RadianceGenerationStatus> = {
+    canceled: "cancelled",
+    done: "completed",
+    success: "completed",
+    succeeded: "succeeded",
+    error: "failed",
+    pending: "queued",
+    processing: "running",
+    in_progress: "running",
+    generating: "running",
+    image_generation: "streaming",
+    video_generation: "running",
+  };
+  const candidate = aliases[normalized] ?? normalized;
+  return STATUS_VALUES.has(candidate as RadianceGenerationStatus)
+    ? (candidate as RadianceGenerationStatus)
+    : "running";
+}
+
+function isActiveStatus(status: RadianceGenerationStatus): boolean {
+  return !TERMINAL_STATUSES.has(status);
+}
+
+function normalizeOperation(value: unknown): RadianceOperation {
+  return value === "edit" || value === "video" ? value : "image";
+}
+
+function timestamp(value: unknown, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  // Backend timestamps are seconds; frontend job timestamps are milliseconds.
+  return value < 1_000_000_000_000 ? value * 1000 : value;
+}
+
+function progressValue(value: unknown, fallback = 0): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  // Radiance reports a fraction while older delivery producers may report a
+  // percentage. The controller exposes one consistent 0–100 scale.
+  const percentage = value >= 0 && value <= 1 ? value * 100 : value;
+  return Math.max(0, Math.min(100, percentage));
+}
+
+function outputFromUnknown(value: unknown): RadianceOutput | null {
+  if (!isRecord(value)) return null;
+  const filename = value.filename ?? value.output_filename ?? value.name;
+  const url = value.download_url ?? value.url ?? value.downloadUrl;
+  if (typeof filename !== "string" || typeof url !== "string") return null;
+  const output: RadianceOutput = { filename, url };
+  const mimeType = value.mime_type ?? value.mimeType;
+  if (typeof mimeType === "string") output.mimeType = mimeType;
+  return output;
+}
+
+function collectOutputs(value: unknown): RadianceOutput[] {
+  if (!isRecord(value)) return [];
+  const outputs: RadianceOutput[] = [];
+  for (const key of ["outputs", "output"]) {
+    const candidate = value[key];
+    if (Array.isArray(candidate)) {
+      outputs.push(...candidate.map(outputFromUnknown).filter((item): item is RadianceOutput => item !== null));
+    } else {
+      const output = outputFromUnknown(candidate);
+      if (output) outputs.push(output);
+    }
+  }
+  const single = outputFromUnknown(value);
+  if (single) outputs.push(single);
+  for (const key of ["data", "job", "manifest", "media_metadata"]) {
+    const nested = value[key];
+    if (isRecord(nested)) outputs.push(...collectOutputs(nested));
+  }
+  const seen = new Set<string>();
+  return outputs.filter((output) => {
+    const key = `${output.filename}|${output.url}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function jobProjectId(value: unknown): string | null {
+  if (!isRecord(value)) return null;
+  for (const key of ["project_id", "projectId"]) {
+    if (typeof value[key] === "string") return value[key];
+  }
+  for (const key of ["data", "manifest", "job"]) {
+    const nested = value[key];
+    if (!isRecord(nested)) continue;
+    for (const projectKey of ["project_id", "projectId"]) {
+      if (typeof nested[projectKey] === "string") return nested[projectKey];
+    }
+  }
+  return null;
+}
+
+function jobBelongsToProject(value: unknown, projectId: string | null): boolean {
+  if (!projectId) return true;
+  return jobProjectId(value) === projectId;
+}
+
+function jobFromUnknown(
+  value: unknown,
+  existing: RadianceGenerationJob | undefined,
+  fallbackModel: string,
+): RadianceGenerationJob | null {
+  if (!isRecord(value)) return null;
+  const generationId = value.generation_id ?? value.generationId;
+  if (typeof generationId !== "string" || generationId.length === 0) return null;
+  const data = isRecord(value.data) ? value.data : {};
+  const source = { ...data, ...value };
+  const now = Date.now();
+  const status = normalizeStatus(source.status ?? source.state);
+  const jobIdValue = source.job_id ?? source.radiance_job_id ?? source.jobId;
+  const createdAt = timestamp(
+    source.created_at ?? source.createdAt,
+    existing?.createdAt ?? now,
+  );
+  const updatedAt = timestamp(
+    source.updated_at ?? source.updatedAt,
+    existing?.updatedAt ?? now,
+  );
+  const outputs = [
+    ...(existing?.outputs ?? []),
+    ...collectOutputs(source),
+  ].filter((output, index, all) =>
+    all.findIndex((candidate) =>
+      candidate.filename === output.filename && candidate.url === output.url
+    ) === index,
+  );
+  const job: RadianceGenerationJob = {
+    generationId,
+    jobId: typeof jobIdValue === "string" ? jobIdValue : existing?.jobId ?? null,
+    status,
+    progress: progressValue(source.progress, existing?.progress ?? 0),
+    error: typeof source.error === "string" ? source.error : existing?.error ?? null,
+    operation: normalizeOperation(source.operation ?? existing?.operation),
+    model:
+      typeof source.model === "string" && source.model.length > 0
+        ? source.model
+        : existing?.model ?? fallbackModel,
+    createdAt,
+    updatedAt,
+    outputs,
+  };
+  return job;
+}
+
+function readStoredJobs(projectId: string | null): RadianceGenerationJob[] {
+  if (!projectId) return [];
+  const raw = readStorage(`${RADIANCE_ACTIVE_JOBS_STORAGE_PREFIX}${projectId}`);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item) => jobFromUnknown(item, undefined, ""))
+      .filter((job): job is RadianceGenerationJob => job !== null)
+      .filter((job) => isActiveStatus(job.status));
+  } catch {
+    return [];
+  }
+}
+
+function emptyQueue(): RadianceQueueStatus {
+  return {
+    active: [],
+    pending: [],
+    activeCount: 0,
+    pendingCount: 0,
+    maxActive: 1,
+    maxPending: 8,
+    instanceId: null,
+  };
+}
+
+function numberValue(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function normalizeQueue(
+  snapshot: RadianceQueueSnapshot | undefined,
+  jobs: RadianceGenerationJob[],
+  instanceId: string | null,
+  projectId: string | null = null,
+): RadianceQueueStatus {
+  const byId = new Map(jobs.map((job) => [job.generationId, job]));
+  const readEntries = (value: unknown): RadianceGenerationJob[] => {
+    if (!Array.isArray(value)) return [];
+    return value.flatMap((entry): RadianceGenerationJob[] => {
+      const entryId = typeof entry === "string"
+        ? entry
+        : isRecord(entry) && typeof entry.generation_id === "string"
+          ? entry.generation_id
+          : null;
+      const knownJob = entryId ? byId.get(entryId) : undefined;
+      if (knownJob) return [knownJob];
+      if (!jobBelongsToProject(entry, projectId)) return [];
+      const job = jobFromUnknown(entry, knownJob, "");
+      return job ? [job] : [];
+    });
+  };
+  const active = readEntries(snapshot?.active ?? snapshot?.active_jobs);
+  const pending = readEntries(snapshot?.pending ?? snapshot?.pending_jobs);
+  return {
+    active,
+    pending,
+    activeCount: projectId
+      ? active.length
+      : numberValue(snapshot?.active_count, active.length),
+    pendingCount: projectId
+      ? pending.length
+      : numberValue(snapshot?.pending_count, pending.length),
+    maxActive: numberValue(snapshot?.max_active ?? snapshot?.active_limit, 1),
+    maxPending: numberValue(snapshot?.max_pending ?? snapshot?.pending_limit, 8),
+    instanceId:
+      typeof snapshot?.instance_id === "string"
+        ? snapshot.instance_id
+        : typeof snapshot?.instanceId === "string"
+          ? snapshot.instanceId
+          : instanceId,
+  };
+}
+
+function legacyStatus(status: RadianceGenerationStatus): GenerationJob["status"] {
+  if (status === "succeeded" || status === "completed") return "completed";
+  if (TERMINAL_STATUSES.has(status)) return "error";
+  if (status === "submitting" || status === "queued") return "queued";
+  return "running";
+}
+
+function toGenerationJob(job: RadianceGenerationJob): GenerationJob {
+  return {
+    id: job.generationId,
+    deliveryId: job.jobId,
+    status: legacyStatus(job.status),
+    progress: job.progress,
+    currentNode: null,
+    outputs: job.outputs.map((output) => ({
+      filename: output.filename,
+      subfolder: "",
+      type: "radiance",
+      viewUrl: output.url,
+      download_url: output.url,
+      mime_type: output.mimeType,
+    })),
+    error: job.error,
+    submittedAt: job.createdAt,
+    completedAt: TERMINAL_STATUSES.has(job.status) ? job.updatedAt : null,
+    provider: "radiance",
+    radianceStatus: job.status,
+    generationId: job.generationId,
+    operation: job.operation,
+    model: job.model,
+  };
+}
+
+export function useRadianceGeneration(
+  options: UseRadianceGenerationOptions = {},
+): RadianceGenerationController {
+  const storeProject = useProjectStore((state) => state.project);
+  const storeAssets = useAssetStore((state) => state.assets);
+  const storeDeliveryClient = useGenerationStore((state) => state.deliveryClient);
+  const projectId = options.projectId === undefined ? storeProject?.id ?? null : options.projectId;
+  const assets = options.assets ?? storeAssets;
+  const deliveryClient = options.deliveryClient === undefined ? storeDeliveryClient : options.deliveryClient;
+
+  const [models, setModels] = useState<RadianceModelInfo[]>([]);
+  const [selectedModel, setSelectedModel] = useState("");
+  const selectedModelRef = useRef("");
+  const [manifest, setManifest] = useState<RadianceCapabilityManifest | null>(null);
+  const [operation, setOperation] = useState<RadianceOperation>("image");
+  const [prompt, setPrompt] = useState("");
+  const [parameters, setParameters] = useState<Record<string, unknown>>({});
+  const [overriddenParameters, setOverriddenParameters] = useState<Record<string, unknown>>({});
+  const [references, setReferences] = useState<RadianceReferenceInput[]>([]);
+  const [queue, setQueue] = useState<RadianceQueueStatus>(emptyQueue);
+  const [jobs, setJobs] = useState<RadianceGenerationJob[]>(() => readStoredJobs(projectId));
+  const jobsRef = useRef(jobs);
+  const [backendInstanceId, setBackendInstanceId] = useState<string | null>(() =>
+    readStorage(RADIANCE_BACKEND_INSTANCE_STORAGE_KEY),
+  );
+  const backendInstanceIdRef = useRef(backendInstanceId);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const capabilityRequestRef = useRef(0);
+
+  useEffect(() => {
+    const restoredJobs = readStoredJobs(projectId);
+    jobsRef.current = restoredJobs;
+    // Restore the persisted project snapshot when the project changes.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setJobs(restoredJobs);
+    const storedInstance = readStorage(RADIANCE_BACKEND_INSTANCE_STORAGE_KEY);
+    backendInstanceIdRef.current = storedInstance;
+    setBackendInstanceId(storedInstance);
+  }, [projectId]);
+
+  const commitJobs = useCallback((updater: (current: RadianceGenerationJob[]) => RadianceGenerationJob[]) => {
+    const next = updater(jobsRef.current);
+    jobsRef.current = next;
+    setJobs(next);
+  }, []);
+
+  const updateBackendInstance = useCallback((instanceId: string | null) => {
+    backendInstanceIdRef.current = instanceId;
+    setBackendInstanceId(instanceId);
+    if (instanceId) writeStorage(RADIANCE_BACKEND_INSTANCE_STORAGE_KEY, instanceId);
+  }, []);
+
+  const markActiveInterrupted = useCallback((message: string) => {
+    commitJobs((current) =>
+      current.map((job) =>
+        isActiveStatus(job.status)
+          ? { ...job, status: "interrupted", error: message, updatedAt: Date.now() }
+          : job,
+      ),
+    );
+  }, [commitJobs]);
+
+  const applyEvent = useCallback((event: RadianceDeliveryEvent) => {
+    if (!event || typeof event.generation_id !== "string") return;
+    if (event.project_id && projectId && event.project_id !== projectId) return;
+    const eventInstance = event.instance_id ?? event.instanceId;
+    if (
+      eventInstance &&
+      backendInstanceIdRef.current &&
+      eventInstance !== backendInstanceIdRef.current
+    ) {
+      // A delayed event from the previous backend must not revert the live
+      // instance identity or reopen work interrupted by the new process.
+      return;
+    }
+    if (eventInstance && !backendInstanceIdRef.current) {
+      updateBackendInstance(eventInstance);
+    }
+    const existing = jobsRef.current.find((job) => job.generationId === event.generation_id);
+    const nextStatus = normalizeStatus(event.status);
+    const next = jobFromUnknown(event, existing, selectedModelRef.current);
+    if (!next) return;
+    const retainedStatus = existing && TERMINAL_STATUSES.has(existing.status)
+      ? existing.status
+      : nextStatus;
+    const retained: RadianceGenerationJob = {
+      ...next,
+      status: retainedStatus,
+      error: existing && TERMINAL_STATUSES.has(existing.status) ? existing.error : next.error,
+      outputs: next.outputs,
+    };
+    commitJobs((current) => {
+      const index = current.findIndex((job) => job.generationId === event.generation_id);
+      if (index < 0) return [...current, retained];
+      const copy = [...current];
+      copy[index] = retained;
+      return copy;
+    });
+    if (event.error && (retainedStatus === "failed" || retainedStatus === "interrupted")) {
+      setError(event.error);
+    }
+  }, [commitJobs, projectId, updateBackendInstance]);
+
+  const selectModel = useCallback((model: string) => {
+    selectedModelRef.current = model;
+    setSelectedModel(model);
+    setManifest(null);
+    setParameters({});
+    setOverriddenParameters({});
+    setReferences([]);
+    setOperation("image");
+    setError(null);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    // Model discovery is an external request; the loading flag is its UI state.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setIsLoading(true);
+    listRadianceModels()
+      .then((items) => {
+        if (!active) return;
+        setModels(items);
+        const current = selectedModelRef.current;
+        const next = items.some((item) => item.id === current)
+          ? current
+          : items[0]?.id ?? "";
+        if (next !== current) selectModel(next);
+      })
+      .catch((cause: unknown) => {
+        if (active) setError(errorMessage(cause));
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectModel]);
+
+  useEffect(() => {
+    const model = selectedModel;
+    if (!model) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setManifest(null);
+      return;
+    }
+    const requestId = ++capabilityRequestRef.current;
+    // The selected model invalidates all previously rendered controls.
+    setManifest(null);
+    setParameters({});
+    setOverriddenParameters({});
+    setIsLoading(true);
+    getRadianceCapabilities(model)
+      .then((nextManifest) => {
+        if (requestId !== capabilityRequestRef.current || selectedModelRef.current !== model) return;
+        setManifest(nextManifest);
+        setError(null);
+      })
+      .catch((cause: unknown) => {
+        if (requestId !== capabilityRequestRef.current || selectedModelRef.current !== model) return;
+        setManifest(null);
+        setError(errorMessage(cause));
+      })
+      .finally(() => {
+        if (requestId === capabilityRequestRef.current) setIsLoading(false);
+      });
+  }, [selectedModel]);
+
+  const refreshCapabilities = useCallback(async (refreshOptions: { loadModel?: boolean } = {}) => {
+    const model = selectedModelRef.current;
+    if (!model) return;
+    const requestId = ++capabilityRequestRef.current;
+    setIsRefreshing(true);
+    setError(null);
+    try {
+      const nextManifest = await refreshRadianceCapabilities(model, {
+        loadModel: refreshOptions.loadModel === true,
+      });
+      if (requestId !== capabilityRequestRef.current || selectedModelRef.current !== model) return;
+      setManifest(nextManifest);
+      setParameters({});
+      setOverriddenParameters({});
+    } catch (cause) {
+      if (requestId === capabilityRequestRef.current) setError(errorMessage(cause));
+    } finally {
+      if (requestId === capabilityRequestRef.current) setIsRefreshing(false);
+    }
+  }, []);
+
+  const refreshQueue = useCallback(async () => {
+    try {
+      const payload = await getRadianceJobs();
+      const instanceId = payload.instance_id ?? payload.instanceId ?? payload.queue?.instance_id ?? null;
+      const previousInstance = backendInstanceIdRef.current;
+      if (previousInstance && instanceId && previousInstance !== instanceId) {
+        markActiveInterrupted("Backend restarted before generation completed");
+      }
+      const normalizedJobs = (payload.jobs ?? []).flatMap((rawJob) => {
+        if (!jobBelongsToProject(rawJob, projectId)) return [];
+        const job = jobFromUnknown(rawJob, jobsRef.current.find((candidate) =>
+          isRecord(rawJob) && candidate.generationId === rawJob.generation_id,
+        ), selectedModelRef.current);
+        return job ? [job] : [];
+      });
+      const normalizedById = new Map(normalizedJobs.map((job) => [job.generationId, job]));
+      const reconciled = jobsRef.current.map((job) => {
+        if (!isActiveStatus(job.status) || normalizedById.has(job.generationId)) return job;
+        return { ...job, status: "interrupted" as const, error: "Backend tracking was lost", updatedAt: Date.now() };
+      });
+      for (const job of normalizedJobs) {
+        const index = reconciled.findIndex((candidate) => candidate.generationId === job.generationId);
+        if (index < 0) reconciled.push(job);
+        else reconciled[index] = job;
+      }
+      commitJobs(() => reconciled);
+      if (instanceId) updateBackendInstance(instanceId);
+      setQueue(normalizeQueue(payload.queue, reconciled, instanceId, projectId));
+      setError(null);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }, [commitJobs, markActiveInterrupted, projectId, updateBackendInstance]);
+
+  useEffect(() => {
+    // Queue snapshots are refreshed for each project and on mount.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void refreshQueue();
+  }, [projectId, refreshQueue]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    let ownedClient: GenerationDeliveryWebSocket | null = null;
+    const client = deliveryClient ?? (() => {
+      ownedClient = new GenerationDeliveryWebSocket(
+        API_BASE_URL,
+        projectId,
+        readStorage(RADIANCE_BACKEND_INSTANCE_STORAGE_KEY),
+      );
+      ownedClient.connect();
+      return ownedClient;
+    })();
+    const unsubscribe = client.onMessage((message: GenerationDeliveryMessage) => {
+      if (message.type === "handshake") {
+        const data = message.data;
+        const instanceId = data.instance_id ?? data.instanceId ?? null;
+        const previous = data.previous_instance_id;
+        const changed = data.instance_changed === true ||
+          (typeof previous === "string" && typeof instanceId === "string" && previous !== instanceId);
+        if (instanceId) updateBackendInstance(instanceId);
+        if (changed) markActiveInterrupted("Backend restarted before generation completed");
+        return;
+      }
+      if (message.type === "radiance_event") {
+        applyEvent(message.data);
+        return;
+      }
+      if (message.type === "snapshot") {
+        const instanceId = message.data.instance_id ?? null;
+        if (instanceId && instanceId !== backendInstanceIdRef.current) {
+          updateBackendInstance(instanceId);
+          markActiveInterrupted("Backend restarted before generation completed");
+        }
+        for (const event of message.data.provider_events ?? []) applyEvent(event);
+      }
+    });
+    return () => {
+      unsubscribe();
+      ownedClient?.disconnect();
+    };
+  }, [applyEvent, deliveryClient, markActiveInterrupted, projectId, updateBackendInstance]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    const activeJobs = jobs.filter((job) => isActiveStatus(job.status));
+    writeStorage(
+      `${RADIANCE_ACTIVE_JOBS_STORAGE_PREFIX}${projectId}`,
+      JSON.stringify(activeJobs),
+    );
+  }, [jobs, projectId]);
+
+  useEffect(() => {
+    if (typeof useGenerationStore.setState !== "function") return;
+    useGenerationStore.setState((state) => {
+      const nextJobs = new Map(state.jobs);
+      for (const job of jobs) nextJobs.set(job.generationId, toGenerationJob(job));
+      const activeRadianceJob = [...nextJobs.values()].find((job) =>
+        job.provider === "radiance" && (job.status === "queued" || job.status === "running"),
+      );
+      return {
+        jobs: nextJobs,
+        activeJobId: activeRadianceJob?.id ?? state.activeJobId,
+      };
+    });
+  }, [jobs]);
+
+  const setParameter = useCallback((name: string, value: unknown) => {
+    setParameters((current) => ({ ...current, [name]: value }));
+    setOverriddenParameters((current) => ({ ...current, [name]: value }));
+  }, []);
+
+  const clearParameter = useCallback((name: string) => {
+    setParameters((current) => {
+      const next = { ...current };
+      delete next[name];
+      return next;
+    });
+    setOverriddenParameters((current) => {
+      const next = { ...current };
+      delete next[name];
+      return next;
+    });
+  }, []);
+
+  const generate = useCallback(async (): Promise<string | null> => {
+    const model = selectedModelRef.current;
+    const currentManifest = manifest;
+    if (!projectId) {
+      setError("No active project is loaded");
+      return null;
+    }
+    if (!model || !currentManifest) {
+      setError("Capabilities are unavailable for the selected model");
+      return null;
+    }
+    setIsGenerating(true);
+    setError(null);
+    try {
+      // Browser-only assets are uploaded under their VLO IDs. Disk-backed
+      // assets remain ID-only requests so the backend performs resolution and
+      // media-kind validation using its project stores.
+      for (const reference of references) {
+        const asset = assets.find((candidate) => candidate.id === reference.assetId);
+        if (!asset) continue;
+        if (asset.file) {
+          await uploadRadianceAsset(projectId, asset.id, asset.file, asset.name);
+        } else if (asset.src.startsWith("blob:")) {
+          const response = await fetch(asset.src);
+          if (!response.ok) throw new Error(`Failed to read asset ${asset.id}`);
+          await uploadRadianceAsset(projectId, asset.id, await response.blob(), asset.name);
+        }
+      }
+      const mapParameters = (values: Record<string, unknown>): Record<string, unknown> => {
+        const mapped: Record<string, unknown> = {};
+        for (const [name, value] of Object.entries(values)) {
+          const definition = currentManifest.parameters.find((parameter) => parameter.name === name);
+          mapped[definition?.api_field ?? name] = value;
+        }
+        return mapped;
+      };
+      const generationId = globalThis.crypto.randomUUID();
+      const response = await generateRadiance({
+        model,
+        prompt,
+        operation,
+        parameters: mapParameters(parameters),
+        references,
+        projectId,
+        generationId,
+        clientSubmissionId: globalThis.crypto.randomUUID(),
+        overriddenParameters: mapParameters(overriddenParameters),
+        capabilityManifestVersion: currentManifest.schema_version,
+      });
+      const responseInstance = response.instance_id ?? response.instanceId;
+      if (responseInstance) updateBackendInstance(responseInstance);
+      const events = response.events ?? [
+        {
+          generation_id: response.generation_id,
+          status: response.status,
+          job_id: response.job_id ?? null,
+          data: {},
+        },
+      ];
+      for (const event of events) applyEvent(event);
+      if (response.queue) {
+        setQueue(normalizeQueue(response.queue, jobsRef.current, responseInstance ?? null, projectId));
+      }
+      return response.generation_id;
+    } catch (cause) {
+      setError(errorMessage(cause));
+      return null;
+    } finally {
+      setIsGenerating(false);
+    }
+  }, [applyEvent, assets, manifest, operation, overriddenParameters, parameters, projectId, prompt, references, updateBackendInstance]);
+
+  const cancel = useCallback(async (generationId: string) => {
+    try {
+      const result = await cancelRadianceGeneration(generationId);
+      applyEvent({
+        generation_id: generationId,
+        status: typeof result.status === "string" ? result.status : "cancelled",
+        event: "cancelled",
+        error: typeof result.error === "string" ? result.error : "Generation cancelled by user",
+        data: result,
+      });
+      await refreshQueue();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }, [applyEvent, refreshQueue]);
+
+  const activeJob = useMemo(() => {
+    const executing = jobs.find(
+      (job) =>
+        isActiveStatus(job.status) &&
+        job.status !== "queued" &&
+        job.status !== "submitting",
+    );
+    return executing ?? jobs.find((job) => isActiveStatus(job.status)) ?? null;
+  }, [jobs]);
+  const cancelActive = useCallback(async () => {
+    if (activeJob) await cancel(activeJob.generationId);
+  }, [activeJob, cancel]);
+
+  return {
+    models,
+    selectedModel,
+    manifest,
+    operation,
+    prompt,
+    parameters,
+    overriddenParameters,
+    references,
+    queue,
+    jobs,
+    activeJob,
+    backendInstanceId,
+    isLoading,
+    isRefreshing,
+    isGenerating,
+    error,
+    selectModel,
+    setOperation,
+    setPrompt,
+    setParameter,
+    clearParameter,
+    setReferences,
+    refreshCapabilities,
+    generate,
+    cancel,
+    cancelActive,
+    refreshQueue,
+  };
+}

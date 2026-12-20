@@ -2,12 +2,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   fetchOutputAsFile: vi.fn(),
+  fetchRadianceOutputAsFile: vi.fn(),
   addLocalAsset: vi.fn(),
   clearJobEntry: vi.fn(),
 }));
 
 vi.mock("../../services/comfyuiApi", () => ({
   fetchOutputAsFile: mocks.fetchOutputAsFile,
+}));
+
+vi.mock("../../services/radianceBackendApi", () => ({
+  fetchRadianceOutputAsFile: mocks.fetchRadianceOutputAsFile,
 }));
 
 vi.mock("../../../userAssets", () => ({
@@ -71,6 +76,28 @@ describe("buildJobStoreState", () => {
       "output",
       "/view/result",
     );
+    expect(mocks.addLocalAsset).toHaveBeenCalledWith(file);
+  });
+
+  it("uses the VLO delivery download path for Radiance outputs", async () => {
+    const output = {
+      filename: "result.mp4",
+      subfolder: "",
+      type: "radiance",
+      viewUrl: "/radiance/output/result.mp4",
+      download_url: "/radiance/output/result.mp4",
+    };
+    const file = new File(["video"], "result.mp4");
+    mocks.fetchRadianceOutputAsFile.mockResolvedValue(file);
+    const get = vi.fn(() => ({
+      jobs: new Map([["job-1", { provider: "radiance", outputs: [output] }]]),
+    }));
+    const state = buildJobStoreState(vi.fn(), get as never);
+
+    await state.importOutput("job-1", 0);
+
+    expect(mocks.fetchRadianceOutputAsFile).toHaveBeenCalledWith(output);
+    expect(mocks.fetchOutputAsFile).not.toHaveBeenCalled();
     expect(mocks.addLocalAsset).toHaveBeenCalledWith(file);
   });
 

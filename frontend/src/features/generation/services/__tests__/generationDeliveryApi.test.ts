@@ -145,6 +145,8 @@ describe("generationDeliveryApi", () => {
 
   it.each([
     ["lease_state", { project_id: "p1", active: true }],
+    ["handshake", { instance_id: "instance-1" }],
+    ["radiance_event", { generation_id: "generation-1", status: "running" }],
     ["snapshot", { project_id: "p1", deliveries: [] }],
     ["delivery_update", { delivery: { delivery_id: "d1" } }],
     ["delivery_removed", { delivery_id: "d1" }],

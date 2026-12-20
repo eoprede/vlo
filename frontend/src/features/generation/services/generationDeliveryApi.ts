@@ -5,6 +5,7 @@ import type {
   GenerationJobOutput,
   WorkflowPostprocessingConfig,
 } from "../types";
+import type { RadianceDeliveryEvent } from "../radiance/types";
 
 export interface GenerationDeliveryFileRef {
   filename: string;
@@ -58,11 +59,29 @@ export interface GenerationDeliveryLeaseStateMessage {
   };
 }
 
+export interface GenerationDeliveryHandshakeMessage {
+  type: "handshake";
+  data: {
+    instance_id: string;
+    instanceId?: string;
+    previous_instance_id?: string | null;
+    instance_changed?: boolean;
+  };
+}
+
+export interface GenerationDeliveryRadianceEventMessage {
+  type: "radiance_event";
+  data: RadianceDeliveryEvent;
+  project_id?: string;
+}
+
 export interface GenerationDeliverySnapshotMessage {
   type: "snapshot";
   data: {
     project_id: string;
     deliveries: GenerationDeliveryManifest[];
+    instance_id?: string;
+    provider_events?: RadianceDeliveryEvent[];
   };
 }
 
@@ -83,6 +102,8 @@ export interface GenerationDeliveryRemovedMessage {
 
 export type GenerationDeliveryMessage =
   | GenerationDeliveryLeaseStateMessage
+  | GenerationDeliveryHandshakeMessage
+  | GenerationDeliveryRadianceEventMessage
   | GenerationDeliverySnapshotMessage
   | GenerationDeliveryUpdateMessage
   | GenerationDeliveryRemovedMessage;
@@ -100,6 +121,8 @@ function isGenerationDeliveryMessage(
 
   return (
     value.type === "lease_state" ||
+    value.type === "handshake" ||
+    value.type === "radiance_event" ||
     value.type === "snapshot" ||
     value.type === "delivery_update" ||
     value.type === "delivery_removed"

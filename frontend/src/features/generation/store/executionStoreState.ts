@@ -1,4 +1,5 @@
 import * as comfyApi from "../services/comfyuiApi";
+import { cancelRadianceGeneration } from "../services/radianceBackendApi";
 import { useProjectStore } from "../../project";
 import {
   selectIsLocalModelWorkHoldingGpu,
@@ -1452,48 +1453,61 @@ export function buildExecutionStoreState(
       return;
     }
 
-    try {
-      // Not filtered on local job status, which lags the delivery stream: an id
-      // that has just become the running prompt has to reach the interrupt the
-      // backend issues behind this call.
-      const result = await comfyApi.cancelGenerations(promptIds);
-      if (result.cancelled.length > 0) {
-        set((state) => {
-          let patched = state;
-          for (const promptId of result.cancelled) {
-            // A completion may have won the race while the request was in
-            // flight. Terminal delivery state is authoritative in that case.
-            if (!isActiveGenerationJob(patched.jobs.get(promptId))) {
-              continue;
-            }
-            patched = {
-              ...patched,
-              ...markJobError(
-                patched,
-                promptId,
-                GENERATION_CANCELLED_BY_USER_MESSAGE,
-                null,
-                { completedAt: Date.now() },
-              ),
-            };
-          }
-          return {
-            jobs: patched.jobs,
-            jobPreviewFrames: patched.jobPreviewFrames,
-            previewAnimation: patched.previewAnimation,
-            activeJobId: resolveActiveJobId(
-              patched.jobs,
-              patched.activeJobId,
-            ),
-          };
-        });
-      }
-    } catch {
-      // A failed request says nothing about the generation's outcome. Keep the
-      // job live so a later delivery can still be imported, while surfacing the
-      // lost ComfyUI connection through the existing connection state.
-      set({ connectionStatus: "error" });
+    const currentJobs = get().jobs;
+    const radianceIds = promptIds.filter(
+      (promptId) => currentJobs.get(promptId)?.provider === "radiance",
+    );
+    const comfyIds = promptIds.filter(
+      (promptId) => currentJobs.get(promptId)?.provider !== "radiance",
+    );
+    const cancelled = new Set<string>();
+
+    if (radianceIds.length > 0) {
+      const results = await Promise.allSettled(
+        radianceIds.map((promptId) => cancelRadianceGeneration(promptId)),
+      );
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled") cancelled.add(radianceIds[index]);
+      });
     }
+
+    if (comfyIds.length > 0) {
+      try {
+        // Not filtered on local job status, which lags the delivery stream: an
+        // id that has just become running still has to reach the backend.
+        const result = await comfyApi.cancelGenerations(comfyIds);
+        for (const promptId of result.cancelled) cancelled.add(promptId);
+      } catch {
+        // A failed ComfyUI request says nothing about the generation outcome.
+        // Keep the job live so a later delivery can still be imported.
+        set({ connectionStatus: "error" });
+      }
+    }
+
+    if (cancelled.size === 0) return;
+    set((state) => {
+      let patched = state;
+      for (const promptId of cancelled) {
+        // A completion may have won the race while the request was in flight.
+        if (!isActiveGenerationJob(patched.jobs.get(promptId))) continue;
+        patched = {
+          ...patched,
+          ...markJobError(
+            patched,
+            promptId,
+            GENERATION_CANCELLED_BY_USER_MESSAGE,
+            null,
+            { completedAt: Date.now() },
+          ),
+        };
+      }
+      return {
+        jobs: patched.jobs,
+        jobPreviewFrames: patched.jobPreviewFrames,
+        previewAnimation: patched.previewAnimation,
+        activeJobId: resolveActiveJobId(patched.jobs, patched.activeJobId),
+      };
+    });
   }
 
   /**

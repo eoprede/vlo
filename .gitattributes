@@ -225,6 +225,14 @@
 /backend/services/workflow_rules/schema/resolved_workflow_rules.schema.json extension-surface=authoring
 /frontend/src/features/generation/services/workflowRules/generated.ts extension-surface=authoring
 /frontend/src/features/generation/store/executionStoreState.ts extension-surface=adapter
+# Native Radiance generation is the host-side adapter for the same panel and
+# delivery seams; keep its new call sites visible to extension-surface review.
+/frontend/src/features/generation/components/RadianceGenerationPanel.tsx extension-surface=adapter
+/frontend/src/features/generation/components/ReferenceAssetPicker.tsx extension-surface=adapter
+/frontend/src/features/generation/hooks/useRadianceGeneration.ts extension-surface=adapter
+/frontend/src/features/generation/services/radianceBackendApi.ts extension-surface=adapter
+/frontend/src/features/generation/radiance/types.ts extension-surface=adapter
+/frontend/src/features/generation/radiance/index.ts extension-surface=adapter
 # Clone-time effect application (§N2b). The bridge decides which node ids are
 # addressable and which writes fail closed, so it defines what the effect union
 # above can actually promise.

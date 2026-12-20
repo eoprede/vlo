@@ -42,6 +42,7 @@ import {
 import comfyLogo from "../../assets/comfy.svg";
 import { ComfyUIEditor } from "./components/ComfyUIEditor";
 import { GenerationInputs } from "./components/GenerationInputs";
+import { RadianceGenerationPanel } from "./components/RadianceGenerationPanel";
 import {
   getWorkflowResolutionLadder,
   getAspectRatioStage,
@@ -279,6 +280,7 @@ export function GenerationPanel() {
   const [isWorkflowUploadPending, setIsWorkflowUploadPending] = useState(false);
   const [isWorkflowJsonDragActive, setIsWorkflowJsonDragActive] =
     useState(false);
+  const [radiancePanelOpen, setRadiancePanelOpen] = useState(false);
   const [workflowMode, setWorkflowMode] = useState<"rules" | "manual">("rules");
   const selectedWorkflowIdForMode = useGenerationStore((s) => s.selectedWorkflowId);
   const rulesWorkflowSourceId = useGenerationStore((s) => s.rulesWorkflowSourceId);
@@ -1168,6 +1170,10 @@ export function GenerationPanel() {
     }
   }
 
+  if (radiancePanelOpen) {
+    return <RadianceGenerationPanel onExit={() => setRadiancePanelOpen(false)} />;
+  }
+
   return (
     <Box
       data-testid="generation-panel"
@@ -1270,6 +1276,14 @@ export function GenerationPanel() {
               alt=""
               sx={{ height: 12, display: "block" }}
             />
+          </Button>
+          <Button
+            size="small"
+            aria-label="Open Radiance generation"
+            onClick={() => setRadiancePanelOpen(true)}
+            sx={{ color: "text.secondary", textTransform: "none", fontSize: "0.75rem" }}
+          >
+            Radiance
           </Button>
         </Box>
         <Popover

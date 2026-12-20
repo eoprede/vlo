@@ -6,6 +6,7 @@ import {
 import { ComfyUIWebSocket } from "../services/ComfyUIWebSocket";
 import { GenerationDeliveryWebSocket } from "../services/GenerationDeliveryWebSocket";
 import * as comfyApi from "../services/comfyuiApi";
+import { RADIANCE_BACKEND_INSTANCE_STORAGE_KEY } from "../services/radianceBackendApi";
 import { mergeInputNodeMap } from "../constants/inputNodeMap";
 import { IDLE_PIPELINE_STATUS, TEMP_WORKFLOW_ID } from "./constants";
 import { revokeJobPostprocessPreview, revokePreviewAnimation } from "./previewState";
@@ -55,7 +56,19 @@ export function buildRuntimeStoreState(
   }
 
   function createDeliveryClient(projectId: string): GenerationDeliveryWebSocket {
-    const deliveryClient = new GenerationDeliveryWebSocket(API_BASE_URL, projectId);
+    let previousInstanceId: string | null = null;
+    try {
+      previousInstanceId = globalThis.localStorage?.getItem(
+        RADIANCE_BACKEND_INSTANCE_STORAGE_KEY,
+      ) ?? null;
+    } catch {
+      // Storage is optional; the socket still performs a normal handshake.
+    }
+    const deliveryClient = new GenerationDeliveryWebSocket(
+      API_BASE_URL,
+      projectId,
+      previousInstanceId,
+    );
     attachDeliveryClientHandlers(deliveryClient, set, get);
     deliveryClient.connect();
     set({
