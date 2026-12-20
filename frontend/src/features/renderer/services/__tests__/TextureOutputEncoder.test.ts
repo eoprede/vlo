@@ -108,8 +108,10 @@ vi.mock("mediabunny", () => ({
 }));
 
 const flushMicrotasks = async () => {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  // Drain nested promise chains without relying on Windows timer clamping.
+  for (let turn = 0; turn < 20; turn += 1) {
+    await Promise.resolve();
+  }
 };
 
 /** Resolves true once `promise` settles, false if it is still pending. */
