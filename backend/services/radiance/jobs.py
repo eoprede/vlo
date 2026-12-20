@@ -18,6 +18,7 @@ import os
 import tempfile
 import time
 import uuid
+from math import isfinite
 from collections import deque
 from types import MappingProxyType
 from collections.abc import Awaitable, Callable, Mapping
@@ -385,6 +386,7 @@ class _QueueEntry:
     error: str | None = None
     task: asyncio.Task[None] | None = None
     cancel_requested: bool = False
+    cancellation_pending: bool = False
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     completed_events: list[RadianceDeliveryEvent] = field(default_factory=list)
@@ -598,6 +600,8 @@ class GenerationQueue:
         for entry in self._entries.values():
             if entry.task is not task or entry.manifest.generation_id not in self._active:
                 continue
+            if entry.cancellation_pending:
+                break
             if entry.status not in TERMINAL_GENERATION_STATES:
                 entry.status = "failed"
                 entry.manifest.status = entry.status
@@ -605,36 +609,65 @@ class GenerationQueue:
             self._finalize_entry(entry)
             break
 
-    def _request_cancellation(self, entry: _QueueEntry) -> None:
+    def _request_cancellation(self, entry: _QueueEntry) -> bool:
+        """Start provider cancellation and report whether it is still pending."""
+
         provider = self._get_provider()
         cancel = getattr(provider, "cancel_direct", None) or getattr(provider, "cancel", None)
         if cancel is None:
-            return
+            return False
         target = entry.job_id or entry.manifest.generation_id
         try:
             result = cancel(target)
         except (KeyError, RuntimeError):
-            # Cancellation is best-effort for an orphaned provider job.  The
+            # Cancellation is best-effort for an orphaned provider job. The
             # local generation is already in its cancelled state.
-            return
-        if inspect.isawaitable(result):
-            async def await_cancellation() -> None:
-                try:
-                    await result
-                except (KeyError, RuntimeError, httpx.HTTPError):
-                    logger.debug("Radiance cancellation was best-effort", exc_info=True)
+            return False
+        if not inspect.isawaitable(result):
+            return False
 
+        async def await_cancellation() -> None:
+            error: str | None = None
             try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                # A synchronous caller outside an event loop still gets the
-                # local cancellation; there is no loop on which to await HTTP.
-                if inspect.iscoroutine(result):
-                    result.close()
-                return
-            task = loop.create_task(await_cancellation())
-            self._cancellation_tasks.add(task)
-            task.add_done_callback(self._cancellation_tasks.discard)
+                await result
+            except asyncio.CancelledError:
+                error = "Radiance cancellation was interrupted"
+            except Exception as exc:
+                error = str(exc)
+                logger.debug("Radiance cancellation failed", exc_info=True)
+            finally:
+                await self._complete_cancellation(entry, error)
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # A synchronous caller outside an event loop still gets the local
+            # cancellation; there is no loop on which to await HTTP.
+            if inspect.iscoroutine(result):
+                result.close()
+            return False
+        entry.cancellation_pending = True
+        task = loop.create_task(await_cancellation())
+        self._cancellation_tasks.add(task)
+        task.add_done_callback(self._cancellation_tasks.discard)
+        return True
+
+    async def _complete_cancellation(self, entry: _QueueEntry, error: str | None) -> None:
+        entry.cancellation_pending = False
+        if error is not None:
+            entry.status = "failed"
+            entry.manifest.status = entry.status
+            entry.error = f"Radiance cancellation failed: {error}"
+            entry.updated_at = time.time()
+            await self._emit(
+                entry,
+                self._event(entry, "failed", error=entry.error),
+                allow_terminal=True,
+            )
+        if entry.task is not None and not entry.task.done():
+            entry.task.cancel()
+        else:
+            self._finalize_entry(entry)
 
     def _emit_from_sync(self, entry: _QueueEntry, event: RadianceDeliveryEvent) -> None:
         """Fan out a cancellation without changing the synchronous API."""
@@ -668,14 +701,16 @@ class GenerationQueue:
             self._finalize_entry(entry)
             return
 
-        # Keep the entry in _active until its task unwinds, so a replacement
-        # cannot overlap the old Radiance request.
-        self._request_cancellation(entry)
+        # Keep the entry in _active until provider cancellation is confirmed,
+        # so a replacement cannot overlap the old Radiance request.
+        cancellation_pending = self._request_cancellation(entry)
         entry.status = "cancelled"
         entry.manifest.status = entry.status
         entry.error = "Generation cancelled by user"
         entry.updated_at = time.time()
         self._emit_from_sync(entry, self._event(entry, "cancelled", error=entry.error))
+        if cancellation_pending:
+            return
         if entry.task is not None and not entry.task.done():
             entry.task.cancel()
         else:
@@ -708,9 +743,19 @@ class GenerationQueue:
         event: RadianceDeliveryEvent,
         *,
         collect_completed: bool = True,
+        allow_terminal: bool = False,
     ) -> None:
         event_status = normalize_generation_status(event.status)
-        if entry.status in TERMINAL_GENERATION_STATES:
+        # Finalization can discover that a provider-level success had no
+        # downloadable file. Only that explicit finalization path may replace
+        # a retained success; late provider events still cannot reopen it.
+        terminal_transition = (
+            allow_terminal
+            and entry.status == "succeeded"
+            and event_status in {"downloading", "failed", "output_unavailable", "interrupted"}
+        )
+        terminal_retained = entry.status in TERMINAL_GENERATION_STATES and not terminal_transition
+        if terminal_retained:
             # Once a terminal state is recorded, late provider events may carry
             # completed image data for preservation but cannot change the state.
             status = entry.status
@@ -730,7 +775,7 @@ class GenerationQueue:
             entry.manifest.radiance_job_id = event.job_id
         if event.progress is not None:
             entry.progress = max(0.0, min(1.0, event.progress))
-        if event.error is not None:
+        if event.error is not None and not (terminal_retained and event_status != status):
             entry.error = event.error
         if event.data:
             entry.raw_job = dict(event.data)
@@ -821,15 +866,23 @@ class GenerationQueue:
         await self._emit(entry, event)
 
     async def _set_capability_version(self, entry: _QueueEntry) -> None:
-        if entry.manifest.capability_manifest_version is not None:
-            return
         provider = self._get_provider()
         get_capabilities = getattr(provider, "get_capabilities", None)
-        if get_capabilities is None:
-            entry.manifest.capability_manifest_version = 1
-            return
-        manifest = await get_capabilities(entry.request.model)
-        entry.manifest.capability_manifest_version = getattr(manifest, "schema_version", 1)
+        manifest = None
+        if entry.manifest.capability_manifest_version is None:
+            if get_capabilities is None:
+                entry.manifest.capability_manifest_version = 1
+            else:
+                manifest = await get_capabilities(entry.request.model)
+                entry.manifest.capability_manifest_version = getattr(manifest, "schema_version", 1)
+        if entry.manifest.model_revision is None and get_capabilities is not None:
+            if manifest is None:
+                manifest = await get_capabilities(entry.request.model)
+            revision = getattr(manifest, "model_revision", None) or getattr(
+                manifest, "server_version", None
+            )
+            if revision is not None:
+                entry.manifest.model_revision = str(revision)
 
     async def _execute(self, entry: _QueueEntry) -> None:
         provider = self._get_provider()
@@ -944,7 +997,11 @@ class GenerationQueue:
     async def _download_video(self, entry: _QueueEntry) -> None:
         if entry.cancel_requested or entry.job_id is None:
             return
-        await self._emit(entry, self._event(entry, "downloading", progress=1.0))
+        await self._emit(
+            entry,
+            self._event(entry, "downloading", progress=1.0),
+            allow_terminal=True,
+        )
         provider = self._get_provider()
         client = getattr(provider, "client")
         output_dir = self.output_dir
@@ -954,9 +1011,10 @@ class GenerationQueue:
             output_dir = RUNTIME_ROOT / "radiance" / "outputs"
             self.output_dir = output_dir
         output_dir.mkdir(parents=True, exist_ok=True)
-        filename = self._output_filename(entry, ".mp4")
-        destination = output_dir / filename
-        temporary = output_dir / f".{destination.name}.{uuid.uuid4().hex}.tmp"
+        filename = self._output_filename(entry, entry.raw_job, ".mp4")
+        destination = self._output_destination(entry, filename)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = destination.parent / f".{destination.name}.{uuid.uuid4().hex}.tmp"
         try:
             result = await client.download_video(entry.job_id, temporary)
             downloaded = Path(result) if result is not None else temporary
@@ -969,11 +1027,15 @@ class GenerationQueue:
             os.replace(temporary, destination)
         except httpx.HTTPStatusError as exc:
             status = "output_unavailable" if exc.response.status_code in {404, 410} else "failed"
-            await self._emit(entry, self._event(entry, status, error=str(exc)))
+            await self._emit(
+                entry, self._event(entry, status, error=str(exc)), allow_terminal=True
+            )
             return
         except (FileNotFoundError, OSError) as exc:
             status = "output_unavailable" if isinstance(exc, FileNotFoundError) else "failed"
-            await self._emit(entry, self._event(entry, status, error=str(exc)))
+            await self._emit(
+                entry, self._event(entry, status, error=str(exc)), allow_terminal=True
+            )
             return
         finally:
             temporary.unlink(missing_ok=True)
@@ -996,12 +1058,29 @@ class GenerationQueue:
         )
         self._persist_manifest(entry)
 
-    def _output_filename(self, entry: _QueueEntry, default_suffix: str) -> str:
+    def _output_destination(self, entry: _QueueEntry, filename: str) -> Path:
+        """Keep provider names while isolating every generation's files."""
+
+        output_dir = self.output_dir
+        if output_dir is None:
+            output_dir = Path(tempfile.gettempdir()) / "vlo-radiance"
+        return output_dir / entry.manifest.generation_id / filename
+
+    def _output_filename(
+        self,
+        entry: _QueueEntry,
+        data: Mapping[str, object],
+        default_suffix: str,
+    ) -> str:
+        filename: str | None = None
         for key in ("output_filename", "filename", "content_filename", "name"):
-            value = entry.raw_job.get(key)
+            value = data.get(key)
             if isinstance(value, str) and value.strip():
-                return Path(value).name
-        return f"{entry.manifest.generation_id}{default_suffix}"
+                filename = Path(value).name
+                break
+        if filename is None:
+            filename = f"{entry.manifest.generation_id}{default_suffix}"
+        return filename
 
     @staticmethod
     def _media_metadata(path: Path) -> dict[str, object]:
@@ -1016,13 +1095,28 @@ class GenerationQueue:
         if entry.request.operation == "video" or entry.image_finalized:
             return
         entry.image_finalized = True
-        # A stream can fail after one or more completed images.  Finalize only
+        # A stream can fail after one or more completed images. Finalize only
         # completed events; partial previews never become output files.
+        terminal_before = entry.status in TERMINAL_GENERATION_STATES
+        finalized = 0
         for index, event in enumerate(entry.completed_events, start=1):
-            await self._finalize_image_event(entry, event, index)
-        if entry.status not in TERMINAL_GENERATION_STATES:
-            if entry.completed_events:
+            if await self._finalize_image_event(entry, event, index):
+                finalized += 1
+        if not terminal_before and entry.status not in TERMINAL_GENERATION_STATES:
+            if entry.completed_events and finalized == len(entry.completed_events):
                 await self._emit(entry, self._event(entry, "succeeded", progress=1.0))
+            elif entry.completed_events:
+                # Every completed event must produce a file before the job can
+                # be called successful, even when a provider omitted content.
+                await self._emit(
+                    entry,
+                    self._event(
+                        entry,
+                        "output_unavailable",
+                        error="Radiance completed image did not produce a finalized file",
+                    ),
+                    allow_terminal=True,
+                )
             else:
                 await self._emit(
                     entry,
@@ -1032,7 +1126,7 @@ class GenerationQueue:
                         error="Radiance image stream ended without a completed image",
                     ),
                 )
-        elif entry.completed_events:
+        elif terminal_before and entry.completed_events:
             # The terminal provider event was delivered before the completed
             # image was finalized. Notify the browser again without changing
             # the retained terminal state so its manifest includes the output.
@@ -1051,7 +1145,7 @@ class GenerationQueue:
 
     async def _finalize_image_event(
         self, entry: _QueueEntry, event: RadianceDeliveryEvent, index: int
-    ) -> None:
+    ) -> bool:
         data = event.data
         encoded = data.get("b64_json", data.get("b64"))
         content: bytes | None = None
@@ -1061,46 +1155,70 @@ class GenerationQueue:
             content = base64.b64decode(encoded, validate=True)
         elif isinstance(encoded, bytes):
             content = encoded
-        filename = self._output_filename(entry, ".png")
-        if index > 1:
+        filename = self._output_filename(entry, data, ".png")
+        destination = self._output_destination(entry, filename)
+        if destination in entry.output_paths or destination.exists():
             path = Path(filename)
             filename = f"{path.stem}-{index}{path.suffix}"
-        destination = (self.output_dir or Path(tempfile.gettempdir()) / "vlo-radiance") / filename
+            destination = self._output_destination(entry, filename)
+        destination.parent.mkdir(parents=True, exist_ok=True)
         if content is not None:
             _atomic_write_bytes(destination, content)
-        elif isinstance(data.get("url"), str):
-            # The real client exposes its HTTP transport for URL outputs.  A
+        elif isinstance(data.get("url"), str) and data["url"]:
+            # The real client exposes its HTTP transport for URL outputs. A
             # lightweight fake can instead provide a download_image method.
             provider = self._get_provider()
             client = getattr(provider, "client", None)
             download = getattr(client, "download_image", None)
-            if download is not None:
-                try:
-                    result = await download(data["url"], destination)
-                    downloaded = Path(result) if result is not None else destination
-                    if downloaded != destination and downloaded.is_file():
-                        os.replace(downloaded, destination)
-                except httpx.HTTPStatusError as exc:
-                    status = (
-                        "output_unavailable"
-                        if exc.response.status_code in {404, 410}
-                        else "failed"
-                    )
-                    await self._emit(entry, self._event(entry, status, error=str(exc)))
-                    return
-                except FileNotFoundError as exc:
-                    await self._emit(
-                        entry, self._event(entry, "output_unavailable", error=str(exc))
-                    )
-                    return
-        if destination.is_file():
-            entry.output_paths.append(destination)
-            metadata = self._media_metadata(destination)
-        else:
-            metadata = {
-                "filename": filename,
-                "provider_payload": _json_value(data),
-            }
+            if download is None:
+                await self._emit(
+                    entry,
+                    self._event(
+                        entry,
+                        "output_unavailable",
+                        error=f"No image downloader is available for {filename}",
+                    ),
+                    allow_terminal=True,
+                )
+                return False
+            try:
+                result = await download(data["url"], destination)
+                downloaded = Path(result) if result is not None else destination
+                if downloaded != destination:
+                    if not downloaded.is_file():
+                        raise FileNotFoundError(str(downloaded))
+                    os.replace(downloaded, destination)
+            except httpx.HTTPStatusError as exc:
+                status = (
+                    "output_unavailable"
+                    if exc.response.status_code in {404, 410}
+                    else "failed"
+                )
+                await self._emit(
+                    entry, self._event(entry, status, error=str(exc)), allow_terminal=True
+                )
+                return False
+            except OSError as exc:
+                status = "output_unavailable" if isinstance(exc, FileNotFoundError) else "failed"
+                await self._emit(
+                    entry, self._event(entry, status, error=str(exc)), allow_terminal=True
+                )
+                return False
+        if not destination.is_file():
+            await self._emit(
+                entry,
+                self._event(
+                    entry,
+                    "output_unavailable",
+                    error=f"Radiance completed image did not produce {filename}",
+                    data={"provider_payload": _json_value(data)},
+                ),
+                allow_terminal=True,
+            )
+            return False
+
+        entry.output_paths.append(destination)
+        metadata = self._media_metadata(destination)
         if index == 1:
             entry.manifest.output_filename = filename
         outputs = list(entry.manifest.media_metadata.get("outputs", []))
@@ -1108,8 +1226,11 @@ class GenerationQueue:
         entry.manifest.media_metadata = MappingProxyType(
             {**dict(entry.manifest.media_metadata), "outputs": outputs}
         )
+        return True
 
     def _finalize_entry(self, entry: _QueueEntry) -> None:
+        if entry.cancellation_pending:
+            return
         generation_id = entry.manifest.generation_id
         self._active.discard(generation_id)
         if entry.status in TERMINAL_GENERATION_STATES:
@@ -1176,22 +1297,28 @@ class GenerationQueue:
                 try:
                     manifest = GenerationManifest.from_dict(manifest_payload)
                     request = self._request_from_payload(record.get("request"), manifest)
-                except (TypeError, ValueError):
+                    status = normalize_generation_status(
+                        str(record.get("status", manifest.status))
+                    )
+                    if status not in TERMINAL_GENERATION_STATES:
+                        status = "interrupted"
+                    progress = float(record.get("progress", 0.0) or 0.0)
+                    created_at = float(record.get("created_at", time.time()))
+                    if not isfinite(progress) or not isfinite(created_at):
+                        raise ValueError("queue timestamps and progress must be finite")
+                    entry = _QueueEntry(
+                        request=request,
+                        manifest=manifest,
+                        status=status,
+                        progress=progress,
+                        job_id=(str(record["job_id"]) if record.get("job_id") is not None else None),
+                        error=(str(record["error"]) if record.get("error") is not None else None),
+                        created_at=created_at,
+                        updated_at=time.time(),
+                    )
+                except (TypeError, ValueError, KeyError, OverflowError):
                     logger.warning("Ignoring invalid Radiance queue state record", exc_info=True)
                     continue
-                status = normalize_generation_status(str(record.get("status", manifest.status)))
-                if status not in TERMINAL_GENERATION_STATES:
-                    status = "interrupted"
-                entry = _QueueEntry(
-                    request=request,
-                    manifest=manifest,
-                    status=status,
-                    progress=float(record.get("progress", 0.0) or 0.0),
-                    job_id=(str(record["job_id"]) if record.get("job_id") is not None else None),
-                    error=(str(record["error"]) if record.get("error") is not None else None),
-                    created_at=float(record.get("created_at", time.time())),
-                    updated_at=time.time(),
-                )
                 if status == "interrupted" and entry.error is None:
                     entry.error = "Backend restarted before generation completed"
                 entry.manifest.status = status
@@ -1261,6 +1388,9 @@ class GenerationQueue:
         if entry is None:
             return None
         candidates = list(entry.output_paths)
+        direct_path = entry.manifest.media_metadata.get("path")
+        if isinstance(direct_path, str):
+            candidates.append(Path(direct_path))
         media_outputs = entry.manifest.media_metadata.get("outputs", [])
         if isinstance(media_outputs, (list, tuple)):
             for item in media_outputs:
@@ -1270,6 +1400,7 @@ class GenerationQueue:
                 if isinstance(path, str):
                     candidates.append(Path(path))
         if self.output_dir is not None:
+            candidates.append(self.output_dir / entry.manifest.generation_id / filename)
             candidates.append(self.output_dir / filename)
         for candidate in candidates:
             if candidate.name != filename:

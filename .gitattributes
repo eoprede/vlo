@@ -46,6 +46,7 @@
 /frontend/src/features/extensions/views/__tests__/minimaxPromptPackageLoader.ts extension-surface=fixture
 /frontend/src/features/extensions/views/__tests__/minimaxHostStubs.tsx extension-surface=fixture
 /frontend/src/features/extensions/views/__tests__/MinimaxRef2vConformance.test.tsx extension-surface=fixture
+/frontend/src/features/extensions/generation/__tests__/LoraPolicyConformance.test.tsx extension-surface=fixture
 /frontend/src/features/extensions/views/__tests__/minimaxRef2vLoader.ts extension-surface=fixture
 # The tracked, provider-neutral staged-editor fixture's suite: occurrence
 # identity and the draft commit reading, runnable in a clean checkout, unlike
@@ -243,6 +244,7 @@
 /frontend/src/features/generation/radiance/index.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/capabilities.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/session.ts extension-surface=adapter
+/frontend/src/features/generation/radiance/regenerator.ts extension-surface=adapter
 /backend/routers/radiance.py extension-surface=adapter
 /backend/routers/workflows.py extension-surface=adapter
 /backend/services/radiance/jobs.py extension-surface=adapter

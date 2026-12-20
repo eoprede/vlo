@@ -50,7 +50,6 @@ const GenerationJobRow = styled(Box)(({ theme }) => ({
 }));
 
 const TERMINAL_JOB_STATUSES = new Set<string>([
-  "completed",
   "succeeded",
   "failed",
   "cancelled",
@@ -139,27 +138,36 @@ function CapabilityParameterControl({
   const label = parameterLabel(definition.name);
   const value = parameterValue(definition, parameters);
   const dataType = definition.data_type;
+  const nullAction = definition.nullable ? (
+    <Button size="small" onClick={() => onChange(definition.name, null)}>
+      Null {label}
+    </Button>
+  ) : null;
 
   if (dataType === "boolean") {
     return (
-      <FormControlLabel
-        label={label}
-        control={
-          <Switch
-            checked={value === true}
-            onChange={(event) => onChange(definition.name, event.target.checked)}
-            inputProps={{ "aria-label": label }}
-          />
-        }
-      />
+      <Box sx={{ mb: 1.5 }}>
+        <FormControlLabel
+          label={label}
+          control={
+            <Switch
+              checked={value === true}
+              onChange={(event) => onChange(definition.name, event.target.checked)}
+              inputProps={{ "aria-label": label }}
+            />
+          }
+        />
+        {nullAction}
+      </Box>
     );
   }
 
   if (definition.choices && definition.choices.length > 0) {
     const selectedIndex = definition.choices.findIndex((choice) => Object.is(choice, value));
     return (
-      <FormControl fullWidth size="small" sx={{ mb: 1.5 }}>
-        <InputLabel id={id}>{label}</InputLabel>
+      <>
+        <FormControl fullWidth size="small" sx={{ mb: 1.5 }}>
+          <InputLabel id={id}>{label}</InputLabel>
         <Select
           labelId={id}
           label={label}
@@ -180,13 +188,16 @@ function CapabilityParameterControl({
             </MenuItem>
           ))}
         </Select>
-      </FormControl>
+        </FormControl>
+        {nullAction}
+      </>
     );
   }
 
   if (dataType === "integer" || dataType === "number") {
     return (
-      <TextField
+      <>
+        <TextField
         fullWidth
         size="small"
         type="number"
@@ -206,14 +217,17 @@ function CapabilityParameterControl({
           const parsed = Number(raw);
           if (Number.isFinite(parsed)) onChange(definition.name, parsed);
         }}
-        sx={{ mb: 1.5 }}
-      />
+          sx={{ mb: 1.5 }}
+        />
+        {nullAction}
+      </>
     );
   }
 
   if (dataType === "array" || dataType === "object") {
     return (
-      <TextField
+      <>
+        <TextField
         fullWidth
         size="small"
         label={label}
@@ -231,8 +245,10 @@ function CapabilityParameterControl({
             // Keep the last valid value until the JSON text is complete.
           }
         }}
-        sx={{ mb: 1.5 }}
-      />
+          sx={{ mb: 1.5 }}
+        />
+        {nullAction}
+      </>
     );
   }
 
@@ -245,6 +261,7 @@ function CapabilityParameterControl({
         value={value === undefined || value === null ? "" : String(value)}
         onChange={(event) => onChange(definition.name, event.target.value)}
       />
+      {nullAction}
       <Button size="small" onClick={() => onClear(definition.name)}>
         Clear {label}
       </Button>

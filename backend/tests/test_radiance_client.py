@@ -148,14 +148,19 @@ async def test_unset_stream_field_is_omitted() -> None:
 
 @pytest.mark.anyio
 async def test_video_submission_polling_cancellation_and_download(tmp_path: Path) -> None:
+    deleted = False
+
     def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal deleted
         if request.url.path == "/v1/models":
             return httpx.Response(200, json=_models_payload())
         if request.method == "POST" and request.url.path == "/v1/videos":
             return httpx.Response(200, json={"id": "job-1", "status": "queued", "progress": 0})
         if request.method == "GET" and request.url.path == "/v1/videos/job-1":
-            return httpx.Response(200, json={"id": "job-1", "status": "running", "progress": 0.5})
+            status = "cancelled" if deleted else "running"
+            return httpx.Response(200, json={"id": "job-1", "status": status, "progress": 0.5})
         if request.method == "DELETE" and request.url.path == "/v1/videos/job-1":
+            deleted = True
             return httpx.Response(204)
         if request.method == "GET" and request.url.path == "/v1/videos/job-1/content":
             return httpx.Response(200, content=b"video bytes")
@@ -168,7 +173,7 @@ async def test_video_submission_polling_cancellation_and_download(tmp_path: Path
     async with _client(handler) as client:
         created = await client.create_video(request)
         running = await client.get_video("job-1")
-        await client.cancel_video("job-1")
+        await client.cancel_video("job-1", poll_interval=0)
         downloaded = await client.download_video("job-1", destination)
 
     assert created.id == "job-1"
@@ -425,3 +430,69 @@ async def test_flags_only_video_card_is_consumed_by_the_client(tmp_path: Path) -
         job = await client.create_video(request)
 
     assert job.id == "job-1"
+
+
+@pytest.mark.anyio
+async def test_bytes_media_parameter_is_sent_as_multipart_content() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "model",
+                            "capabilities": {
+                                "parameters": {"first_frame": {"type": "image"}}
+                            },
+                        }
+                    ]
+                },
+            )
+        assert request.method == "POST" and request.url.path == "/v1/videos"
+        body = request.content
+        assert b'name="first_frame"' in body
+        assert b"raw media bytes" in body
+        return httpx.Response(200, json={"id": "job-1", "status": "queued"})
+
+    request = RadianceGenerationRequest(
+        model="model",
+        prompt="bytes",
+        operation="video",
+        parameters={"first_frame": b"raw media bytes"},
+    )
+    async with _client(handler) as client:
+        job = await client.create_video(request)
+
+    assert job.id == "job-1"
+
+
+@pytest.mark.anyio
+async def test_model_discovery_revision_is_retained() -> None:
+    payload = _models_payload()
+    payload["data"][0]["revision"] = "discovery-revision"
+
+    async with _client(lambda request: httpx.Response(200, json=payload)) as client:
+        manifest = await client.get_capabilities("model")
+
+    assert manifest.model_revision == "discovery-revision"
+
+
+@pytest.mark.anyio
+async def test_cancel_video_waits_for_provider_stop() -> None:
+    polls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal polls
+        if request.method == "DELETE" and request.url.path == "/v1/videos/job-1":
+            return httpx.Response(204)
+        if request.method == "GET" and request.url.path == "/v1/videos/job-1":
+            polls += 1
+            status = "running" if polls < 2 else "cancelled"
+            return httpx.Response(200, json={"id": "job-1", "status": status})
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    async with _client(handler) as client:
+        await client.cancel_video("job-1", poll_interval=0)
+
+    assert polls == 2

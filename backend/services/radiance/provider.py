@@ -179,12 +179,17 @@ def serialize_capability_manifest(
         if parameter.default is not UNSET:
             item["default"] = parameter.default
         parameters.append(item)
-    return {
+    payload = {
         "model": manifest.model,
         "schema_version": manifest.schema_version,
         "capabilities": dict(manifest.capabilities),
         "parameters": parameters,
     }
+    if manifest.model_revision is not None:
+        payload["model_revision"] = manifest.model_revision
+    if manifest.server_version is not None:
+        payload["server_version"] = manifest.server_version
+    return payload
 
 
 EventCallback = Callable[[RadianceDeliveryEvent], Awaitable[None]]
@@ -235,6 +240,8 @@ class RadianceProvider:
                 output_dir=root / "outputs",
                 manifest_dir=root / "manifests",
                 state_path=root / "queue.json",
+                max_active=config.RADIANCE_MAX_ACTIVE,
+                max_pending=config.RADIANCE_MAX_PENDING,
             )
         return self._generation_queue
 
@@ -430,8 +437,8 @@ class RadianceProvider:
             if not events:
                 event = RadianceDeliveryEvent(
                     generation_id=generation_id,
-                    status="failed",
-                    event="error",
+                    status="interrupted",
+                    event="interrupted",
                     error="Radiance image stream ended without an event",
                 )
                 await self._emit(events, event, on_event)

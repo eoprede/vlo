@@ -1,6 +1,8 @@
 import { create } from "zustand";
+import type { Asset } from "../../types/Asset";
 import type { WorkflowInput } from "./types";
 import type { WorkflowRules } from "./services/workflowRules";
+import { regenerateRadianceAsset as requestRadianceRegeneration } from "./radiance/regenerator";
 
 export { TEMP_WORKFLOW_ID } from "./store/constants";
 
@@ -12,6 +14,7 @@ export interface GenerationDefinitionState {
   activeWorkflowRules: WorkflowRules | null;
   rawObjectInfo: Record<string, unknown> | null;
   setActiveWorkflowRules: (rules: WorkflowRules | null) => void;
+  regenerateRadianceAsset: (asset: Asset) => Promise<void>;
 }
 
 export const useGenerationStore = create<GenerationDefinitionState>((set) => ({
@@ -21,4 +24,5 @@ export const useGenerationStore = create<GenerationDefinitionState>((set) => ({
   activeWorkflowRules: null,
   rawObjectInfo: null,
   setActiveWorkflowRules: (activeWorkflowRules) => set({ activeWorkflowRules }),
+  regenerateRadianceAsset: (asset) => requestRadianceRegeneration(asset),
 }));

@@ -6,6 +6,12 @@ export {
   isMediaParameter,
   referenceMediaFields,
 } from "./capabilities";
+export {
+  canRegenerateRadianceAsset,
+  radianceManifestForAsset,
+  registerRadianceRegenerationHandler,
+  regenerateRadianceAsset,
+} from "./regenerator";
 export type {
   RadianceCapabilityManifest,
   RadianceDeliveryEvent,

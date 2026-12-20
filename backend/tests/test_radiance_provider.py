@@ -439,6 +439,8 @@ async def test_cancel_accepts_a_radiance_job_id() -> None:
             return httpx.Response(200, json=_manifest_payload())
         if request.method == "POST" and request.url.path == "/v1/videos":
             return httpx.Response(200, json={"id": "video-1", "status": "running"})
+        if request.method == "GET" and request.url.path == "/v1/videos/video-1":
+            return httpx.Response(200, json={"id": "video-1", "status": "cancelled"})
         assert request.method == "DELETE" and request.url.path == "/v1/videos/video-1"
         return httpx.Response(204)
 
@@ -450,3 +452,30 @@ async def test_cancel_accepts_a_radiance_job_id() -> None:
         cancelled = await provider.cancel("video-1")
 
     assert cancelled["status"] == "cancelled"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("content_type", "body"),
+    [
+        ("text/event-stream", b""),
+        ("application/json", b""),
+    ],
+)
+async def test_clean_image_stream_eof_is_interrupted(content_type: str, body: bytes) -> None:
+    from services.radiance.provider import RadianceProvider
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=_manifest_payload())
+        assert request.url.path == "/v1/images/generations"
+        return httpx.Response(200, headers={"content-type": content_type}, content=body)
+
+    async with _client(handler) as client:
+        provider = RadianceProvider(client=client)
+        events = await provider.generate(
+            RadianceGenerationRequest(model="model", prompt="empty")
+        )
+
+    assert [event.status for event in events] == ["interrupted"]
+    assert "ended without" in events[0].error

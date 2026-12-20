@@ -69,6 +69,8 @@ class RadianceCapabilityManifest:
     schema_version: int = 1
     parameters: tuple[RadianceParameterDefinition, ...] = ()
     capabilities: Mapping[str, bool] = field(default_factory=dict)
+    model_revision: str | None = None
+    server_version: str | None = None
 
 
 __all__ = [

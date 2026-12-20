@@ -255,8 +255,8 @@ describe("RadianceGenerationPanel", () => {
     expect(cancel).toHaveBeenNthCalledWith(1, "active-1");
     expect(cancel).toHaveBeenNthCalledWith(2, "queued-1");
     expect(
-      screen.queryByRole("button", { name: "Cancel completed-1" }),
-    ).not.toBeInTheDocument();
+      screen.getByRole("button", { name: "Cancel completed-1" }),
+    ).toBeInTheDocument();
   });
 
   it("does not duplicate core prompt controls", () => {
@@ -535,6 +535,31 @@ describe("RadianceGenerationPanel", () => {
     } finally {
       uiRegistration.dispose();
       useGenerationStore.getState().setActiveWorkflowRules(null);
+    }
+  });
+
+  it("offers an explicit null action for nullable scalar controls", () => {
+    const setParameter = vi.fn();
+    render(
+      <RadianceGenerationPanel
+        controller={makeController({
+          setParameter,
+          manifest: capabilityManifest([
+            parameter("enabled", "boolean", { nullable: true }),
+            parameter("seed", "integer", { nullable: true }),
+            parameter("note", "string", { nullable: true }),
+          ]),
+        })}
+      />,
+    );
+
+    for (const [label, name] of [
+      ["Enabled", "enabled"],
+      ["Seed", "seed"],
+      ["Note", "note"],
+    ] as const) {
+      fireEvent.click(screen.getByRole("button", { name: `Null ${label}` }));
+      expect(setParameter).toHaveBeenCalledWith(name, null);
     }
   });
 });

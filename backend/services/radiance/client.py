@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import tempfile
@@ -157,8 +158,12 @@ class RadianceClient:
         data: dict[str, object] = {}
         files: list[tuple[str, object]] = []
 
-        def add_file(field_name: str, value: ResolvedRadianceMedia | Path) -> None:
-            if isinstance(value, ResolvedRadianceMedia):
+        def add_file(field_name: str, value: ResolvedRadianceMedia | Path | bytes) -> None:
+            if isinstance(value, bytes):
+                files.append(
+                    (field_name, (f"{field_name}.bin", value, "application/octet-stream"))
+                )
+            elif isinstance(value, ResolvedRadianceMedia):
                 handle = stack.enter_context(value.path.open("rb"))
                 files.append(
                     (
@@ -171,12 +176,12 @@ class RadianceClient:
                 files.append((field_name, (value.name, handle, "application/octet-stream")))
 
         for field_name, value in payload.items():
-            if isinstance(value, (ResolvedRadianceMedia, Path)):
+            if isinstance(value, (ResolvedRadianceMedia, Path, bytes)):
                 add_file(field_name, value)
             elif (
                 isinstance(value, (list, tuple))
                 and value
-                and all(isinstance(item, ResolvedRadianceMedia) for item in value)
+                and all(isinstance(item, (ResolvedRadianceMedia, bytes)) for item in value)
             ):
                 for item in value:
                     add_file(field_name, item)
@@ -292,9 +297,40 @@ class RadianceClient:
         response = await self._client.get(f"/v1/videos/{job_id}")
         return RadianceVideoJob.from_mapping(self._response_mapping(response))
 
-    async def cancel_video(self, job_id: str) -> None:
+    async def cancel_video(
+        self, job_id: str, *, poll_interval: float = 0.1, timeout: float = 30.0
+    ) -> None:
         response = await self._client.delete(f"/v1/videos/{job_id}")
         response.raise_for_status()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        stopped_states = {
+            "cancelled",
+            "canceled",
+            "failed",
+            "error",
+            "expired",
+            "completed",
+            "succeeded",
+            "done",
+            "stopped",
+            "interrupted",
+            "output_unavailable",
+        }
+        while True:
+            try:
+                job = await self.get_video(job_id)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in {404, 410}:
+                    return
+                raise
+            if job.status.strip().lower().replace("-", "_") in stopped_states:
+                return
+            if loop.time() >= deadline:
+                raise TimeoutError(
+                    f"Radiance video {job_id} did not stop within {timeout} seconds"
+                )
+            await asyncio.sleep(poll_interval)
 
     async def download_video(self, job_id: str, destination: Path) -> Path:
         destination = Path(destination)

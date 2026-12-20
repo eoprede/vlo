@@ -166,9 +166,9 @@ async def test_video_progress_download_and_manifest_persistence(tmp_path: Path) 
     assert job["status"] == "succeeded"
     assert job["progress"] == 1.0
     assert provider.client.downloads[0][0] == "video-1"
-    assert (tmp_path / "outputs" / f"{generation_id}.mp4").read_bytes() == b"completed video"
+    assert (tmp_path / "outputs" / generation_id / f"{generation_id}.mp4").read_bytes() == b"completed video"
     assert queue.get_output_path(generation_id, f"{generation_id}.mp4") == (
-        tmp_path / "outputs" / f"{generation_id}.mp4"
+        tmp_path / "outputs" / generation_id / f"{generation_id}.mp4"
     )
     assert queue.get_output_path(generation_id, "missing.mp4") is None
     assert queue.get_output_path("missing-generation", f"{generation_id}.mp4") is None
@@ -180,6 +180,16 @@ async def test_video_progress_download_and_manifest_persistence(tmp_path: Path) 
     assert persisted["capability_manifest_version"] == 1
     assert persisted["client_submission_id"] == "submission-1"
     assert persisted["output_filename"] == f"{generation_id}.mp4"
+
+    reloaded = GenerationQueue(
+        provider,
+        output_dir=tmp_path / "outputs",
+        manifest_dir=tmp_path / "manifests",
+        state_path=tmp_path / "queue.json",
+    )  # type: ignore[arg-type]
+    assert reloaded.get_output_path(generation_id, f"{generation_id}.mp4") == (
+        tmp_path / "outputs" / generation_id / f"{generation_id}.mp4"
+    )
 
 
 @pytest.mark.anyio
@@ -368,8 +378,8 @@ async def test_interrupted_image_stream_preserves_only_completed_output(tmp_path
 
     job = queue.get_job(generation_id)
     assert job["status"] == "interrupted"
-    assert (tmp_path / f"{generation_id}.png").read_bytes() == b"completed image"
-    assert len(list(tmp_path.glob("*.png"))) == 1
+    assert (tmp_path / generation_id / f"{generation_id}.png").read_bytes() == b"completed image"
+    assert len(list(tmp_path.rglob("*.png"))) == 1
     terminal_events = [event for event in events if event.status == "interrupted"]
     assert terminal_events
     manifest = terminal_events[-1].data.get("manifest")
@@ -408,7 +418,7 @@ async def test_late_completed_image_does_not_overwrite_cancellation(tmp_path: Pa
     await _wait_for_queue(queue)
 
     assert queue.get_job(generation_id)["status"] == "cancelled"
-    assert (tmp_path / f"{generation_id}.png").read_bytes() == b"late image"
+    assert (tmp_path / generation_id / f"{generation_id}.png").read_bytes() == b"late image"
     await queue.aclose()
 
 
@@ -526,7 +536,7 @@ async def test_url_completed_image_is_downloaded_before_success(
         job = provider.get_job(generation_id)
 
     assert job["status"] == "succeeded"
-    output = tmp_path / "radiance" / "outputs" / f"{generation_id}.png"
+    output = tmp_path / "radiance" / "outputs" / generation_id / f"{generation_id}.png"
     assert output.read_bytes() == b"downloaded image"
 
 
@@ -564,7 +574,7 @@ async def test_name_only_image_output_uses_provider_filename(
         job = provider.get_job(generation_id)
 
     assert job["status"] == "succeeded"
-    assert (tmp_path / "radiance" / "outputs" / "final.png").read_bytes() == b"completed image"
+    assert (tmp_path / "radiance" / "outputs" / generation_id / "final.png").read_bytes() == b"completed image"
 
 
 def test_routes_expose_queue_submission_and_status(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -705,7 +715,7 @@ async def test_shutdown_late_completion_remains_interrupted_and_preserves_image(
     await _wait_for_queue(queue)
 
     assert queue.get_job(generation_id)["status"] == "interrupted"
-    assert (tmp_path / f"{generation_id}.png").read_bytes() == b"late image"
+    assert (tmp_path / generation_id / f"{generation_id}.png").read_bytes() == b"late image"
     await queue.aclose()
 
 
@@ -841,3 +851,301 @@ async def test_final_delivery_event_carries_complete_generation_manifest(
     assert manifest["output_filename"] == f"{generation_id}.mp4"
     assert manifest["media_metadata"]["filename"] == f"{generation_id}.mp4"
     assert manifest["media_metadata"]["mime_type"] == "video/mp4"
+
+
+@pytest.mark.anyio
+async def test_each_completed_image_uses_its_own_generation_scoped_output(tmp_path: Path) -> None:
+    from services.radiance.jobs import GenerationQueue
+
+    class MultiOutputProvider(_FakeProvider):
+        async def generate(self, request, **kwargs):
+            generation_id = kwargs.get("generation_id", "generation")
+            on_event = kwargs.get("on_event")
+            self.requests.append((request, generation_id))
+            events = [
+                _event(
+                    generation_id,
+                    "completed",
+                    data={
+                        "name": "first.png",
+                        "b64_json": base64.b64encode(b"first image").decode(),
+                    },
+                ),
+                _event(
+                    generation_id,
+                    "completed",
+                    data={
+                        "name": "second.png",
+                        "b64_json": base64.b64encode(b"second image").decode(),
+                    },
+                ),
+            ]
+            if on_event is not None:
+                for event in events:
+                    await on_event(event)
+            return events
+
+    provider = MultiOutputProvider()
+    queue = GenerationQueue(provider, output_dir=tmp_path, poll_interval=0)  # type: ignore[arg-type]
+    generation_id = queue.enqueue(_request("image"))
+    await _wait_for_queue(queue)
+
+    assert queue.get_job(generation_id)["status"] == "succeeded"
+    assert (tmp_path / generation_id / "first.png").read_bytes() == b"first image"
+    assert (tmp_path / generation_id / "second.png").read_bytes() == b"second image"
+    outputs = queue.get_manifest(generation_id).media_metadata["outputs"]
+    assert [item["filename"] for item in outputs] == ["first.png", "second.png"]
+
+
+@pytest.mark.anyio
+async def test_same_provider_filename_does_not_overwrite_another_generation(tmp_path: Path) -> None:
+    from services.radiance.jobs import GenerationQueue
+
+    class SharedNameProvider(_FakeProvider):
+        async def generate(self, request, **kwargs):
+            generation_id = kwargs.get("generation_id", "generation")
+            on_event = kwargs.get("on_event")
+            self.requests.append((request, generation_id))
+            event = _event(
+                generation_id,
+                "completed",
+                data={
+                    "name": "shared.png",
+                    "b64_json": base64.b64encode(request.prompt.encode()).decode(),
+                },
+            )
+            if on_event is not None:
+                await on_event(event)
+            return [event]
+
+    provider = SharedNameProvider()
+    queue = GenerationQueue(provider, output_dir=tmp_path, poll_interval=0)  # type: ignore[arg-type]
+    queue.enqueue(_request("image", "first job"), generation_id="job-a")
+    queue.enqueue(_request("image", "second job"), generation_id="job-b")
+    await _wait_for_queue(queue)
+
+    assert (tmp_path / "job-a" / "shared.png").read_bytes() == b"first job"
+    assert (tmp_path / "job-b" / "shared.png").read_bytes() == b"second job"
+
+
+@pytest.mark.anyio
+async def test_content_less_completion_does_not_declare_success(tmp_path: Path) -> None:
+    from services.radiance.jobs import GenerationQueue
+
+    class ContentLessProvider(_FakeProvider):
+        async def generate(self, request, **kwargs):
+            generation_id = kwargs.get("generation_id", "generation")
+            on_event = kwargs.get("on_event")
+            self.requests.append((request, generation_id))
+            event = _event(generation_id, "completed", data={"name": "missing.png"})
+            if on_event is not None:
+                await on_event(event)
+            return [event]
+
+    provider = ContentLessProvider()
+    queue = GenerationQueue(provider, output_dir=tmp_path, poll_interval=0)  # type: ignore[arg-type]
+    events = []
+
+    async def collect(event) -> None:
+        events.append(event)
+
+    queue.add_listener(collect)
+    generation_id = queue.enqueue(_request("image"))
+    await _wait_for_queue(queue)
+
+    assert queue.get_job(generation_id)["status"] == "output_unavailable"
+    assert not any(event.status == "succeeded" for event in events)
+    assert list(tmp_path.rglob("*.png")) == []
+
+
+@pytest.mark.anyio
+async def test_next_request_waits_for_provider_cancellation(tmp_path: Path) -> None:
+    from services.radiance.jobs import GenerationQueue
+
+    class StoppingProvider(_FakeProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.cancel_started = asyncio.Event()
+            self.allow_cancel = asyncio.Event()
+
+        async def generate(self, request, **kwargs):
+            if request.operation != "video":
+                return await super().generate(request, **kwargs)
+            generation_id = kwargs.get("generation_id", "generation")
+            on_event = kwargs.get("on_event")
+            self.requests.append((request, generation_id))
+            event = _event(generation_id, "queued", job_id="video-1")
+            if on_event is not None:
+                await on_event(event)
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return []
+            return []
+
+        async def cancel_direct(self, generation_id: str) -> dict[str, object]:
+            self.cancelled.append(generation_id)
+            self.cancel_started.set()
+            await self.allow_cancel.wait()
+            return {"generation_id": generation_id, "status": "cancelled"}
+
+    provider = StoppingProvider()
+    queue = GenerationQueue(provider, output_dir=tmp_path, poll_interval=0)  # type: ignore[arg-type]
+    first = queue.enqueue(_request("video"))
+    second = queue.enqueue(_request("image", "next"))
+    for _ in range(20):
+        await asyncio.sleep(0)
+        if provider.requests and provider.client.polls == 0:
+            break
+    queue.cancel(first)
+    await asyncio.wait_for(provider.cancel_started.wait(), timeout=1)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    assert [request.prompt for request, _ in provider.requests] == ["prompt"]
+    assert queue.snapshot().active_count == 1
+
+    provider.allow_cancel.set()
+    await _wait_for_queue(queue)
+    assert [request.prompt for request, _ in provider.requests] == ["prompt", "next"]
+    assert queue.get_job(second)["status"] == "succeeded"
+    await queue.aclose()
+
+
+@pytest.mark.anyio
+async def test_provider_cancellation_failure_is_explicit(tmp_path: Path) -> None:
+    from services.radiance.jobs import GenerationQueue
+
+    class FailingCancellationProvider(_FakeProvider):
+        async def generate(self, request, **kwargs):
+            generation_id = kwargs.get("generation_id", "generation")
+            on_event = kwargs.get("on_event")
+            self.requests.append((request, generation_id))
+            event = _event(generation_id, "queued", job_id="video-1")
+            if on_event is not None:
+                await on_event(event)
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return []
+            return []
+
+        async def cancel_direct(self, generation_id: str) -> dict[str, object]:
+            self.cancelled.append(generation_id)
+            raise RuntimeError("provider stop failed")
+
+    provider = FailingCancellationProvider()
+    queue = GenerationQueue(provider, output_dir=tmp_path, poll_interval=0)  # type: ignore[arg-type]
+    generation_id = queue.enqueue(_request("video"))
+    for _ in range(20):
+        await asyncio.sleep(0)
+        if provider.requests:
+            break
+    queue.cancel(generation_id)
+    await asyncio.wait_for(queue.wait(), timeout=2)
+
+    job = queue.get_job(generation_id)
+    assert job["status"] == "failed"
+    assert "provider stop failed" in job["error"]
+    await queue.aclose()
+
+
+@pytest.mark.anyio
+async def test_discovery_revision_reaches_generation_manifest(tmp_path: Path) -> None:
+    from services.radiance.jobs import GenerationQueue
+    from services.radiance.types import RadianceCapabilityManifest
+
+    class DiscoveryProvider(_FakeProvider):
+        async def get_capabilities(self, model: str) -> RadianceCapabilityManifest:
+            manifest = RadianceCapabilityManifest(model=model)
+            object.__setattr__(manifest, "model_revision", "discovery-revision")
+            return manifest
+
+    provider = DiscoveryProvider()
+    queue = GenerationQueue(
+        provider,
+        output_dir=tmp_path,
+        manifest_dir=tmp_path / "manifests",
+        poll_interval=0,
+    )  # type: ignore[arg-type]
+    generation_id = queue.enqueue(_request("image"))
+    await _wait_for_queue(queue)
+
+    assert queue.get_manifest(generation_id).model_revision == "discovery-revision"
+
+
+def test_malformed_journal_record_is_skipped_without_aborting_startup(tmp_path: Path) -> None:
+    from services.radiance.jobs import GenerationQueue
+
+    state_path = tmp_path / "queue.json"
+    first_provider = _FakeProvider(block=True)
+    first_queue = GenerationQueue(first_provider, state_path=state_path)  # type: ignore[arg-type]
+    first_queue.enqueue(_request("video"))
+    asyncio.run(first_queue.aclose())
+    payload = json.loads(state_path.read_text(encoding="utf-8"))
+    payload["jobs"][0]["progress"] = "not-a-number"
+    state_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    second_queue = GenerationQueue(_FakeProvider(), state_path=state_path)  # type: ignore[arg-type]
+
+    assert second_queue.list_jobs() == []
+
+
+@pytest.mark.anyio
+async def test_vlo_route_provider_queue_and_output_acceptance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import config
+    from fastapi import FastAPI
+    from routers import radiance as radiance_router
+    from services.radiance.client import RadianceClient
+    from services.radiance.provider import RadianceProvider
+
+    def radiance_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(
+                200, json={"data": [{"id": "model", "capabilities": {"parameters": {}}}]}
+            )
+        assert request.url.path == "/v1/images/generations"
+        return httpx.Response(200, json={"data": [{"b64_json": "Y29tcGxldGVkIGltYWdl"}]})
+
+    monkeypatch.setattr(config, "RUNTIME_ROOT", tmp_path)
+    async with RadianceClient(
+        "http://radiance.test",
+        http_client=httpx.AsyncClient(
+            transport=httpx.MockTransport(radiance_handler), base_url="http://radiance.test"
+        ),
+    ) as client:
+        provider = RadianceProvider(client=client)
+        monkeypatch.setattr(radiance_router, "get_radiance_provider", lambda: provider)
+        app = FastAPI()
+        app.include_router(radiance_router.router)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://vlo.test"
+        ) as vlo:
+            response = await vlo.post(
+                "/radiance/generate",
+                json={
+                    "model": "model",
+                    "prompt": "acceptance",
+                    "projectId": "project",
+                    "generationId": "acceptance-generation",
+                },
+            )
+            assert response.status_code == 200
+            await asyncio.wait_for(provider.generation_queue.wait(), timeout=2)
+
+            jobs = await vlo.get("/radiance/jobs")
+            assert jobs.status_code == 200
+            job = next(
+                item
+                for item in jobs.json()["jobs"]
+                if item["generation_id"] == "acceptance-generation"
+            )
+            assert job["status"] == "succeeded"
+
+            output = await vlo.get(
+                "/radiance/outputs/acceptance-generation/acceptance-generation.png"
+            )
+            assert output.status_code == 200
+            assert output.content == b"completed image"

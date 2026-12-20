@@ -516,6 +516,17 @@ def _fallback_parameters(
     return tuple(parameters)
 
 
+def _model_metadata(sources: list[Mapping[str, object]], keys: tuple[str, ...]) -> str | None:
+    for source in sources:
+        for key in keys:
+            value = source.get(key)
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, (str, int)) and str(value).strip():
+                return str(value)
+    return None
+
+
 def normalize_capability_manifest(
     model: str, raw: Mapping[str, object]
 ) -> RadianceCapabilityManifest:
@@ -543,6 +554,13 @@ def normalize_capability_manifest(
         schema_version=_schema_version(sources),
         parameters=parameters,
         capabilities=_extract_capabilities(sources),
+        model_revision=_model_metadata(
+            sources,
+            ("model_revision", "modelRevision", "model_version", "modelVersion", "revision"),
+        ),
+        server_version=_model_metadata(
+            sources, ("server_version", "serverVersion")
+        ),
     )
     validate_capability_manifest(manifest)
     return manifest
@@ -709,6 +727,10 @@ def validate_capability_manifest(manifest: RadianceCapabilityManifest) -> None:
         raise TypeError("manifest must be a RadianceCapabilityManifest")
     if not isinstance(manifest.model, str) or not manifest.model.strip():
         raise ValueError("capability manifest model must be a non-empty string")
+    for name in ("model_revision", "server_version"):
+        value = getattr(manifest, name)
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise ValueError(f"capability manifest {name} must be a non-empty string")
     if type(manifest.schema_version) is not int or (
         manifest.schema_version != SUPPORTED_SCHEMA_VERSION
     ):

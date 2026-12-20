@@ -35,6 +35,10 @@ import type {
 } from "../radiance/types";
 import { filterReferencesForOperation } from "../radiance/capabilities";
 import {
+  registerRadianceRegenerationHandler,
+  radianceManifestForAsset,
+} from "../radiance/regenerator";
+import {
   importRadianceOutput,
   radianceOutputImportKey,
 } from "../utils/radianceOutputImport";
@@ -57,7 +61,6 @@ const STATUS_VALUES = new Set<RadianceGenerationStatus>([
   "interrupted",
 ]);
 const TERMINAL_STATUSES = new Set<RadianceGenerationStatus>([
-  "completed",
   "succeeded",
   "failed",
   "cancelled",
@@ -522,6 +525,7 @@ export function useRadianceGeneration(
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const capabilityRequestRef = useRef(0);
+  const regenerationHandlerRef = useRef<(asset: Asset) => Promise<void>>(async () => undefined);
 
   useEffect(() => {
     const restoredJobs = readStoredJobs(projectId);
@@ -597,8 +601,11 @@ export function useRadianceGeneration(
     }
   }, [commitJobs, operation, projectId, updateBackendInstance]);
 
-  useEffect(() => () => {
-    mountedRef.current = false;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   const scheduleImport = useCallback(
@@ -656,6 +663,65 @@ export function useRadianceGeneration(
     setError(null);
   }, []);
 
+  const restoreRadianceGeneration = useCallback(async (asset: Asset) => {
+    const radianceManifest = radianceManifestForAsset(asset);
+    if (!radianceManifest?.model) {
+      throw new Error("Regeneration is unavailable for this asset.");
+    }
+    const model = radianceManifest.model;
+    capabilityRequestRef.current += 1;
+    selectedModelRef.current = model;
+    setSelectedModel(model);
+    setManifest(null);
+    setParameters({});
+    setOverriddenParameters({});
+    setReferences([]);
+    setError(null);
+    try {
+      const nextManifest = await getRadianceCapabilities(model);
+      if (!mountedRef.current || selectedModelRef.current !== model) return;
+      setManifest(nextManifest);
+      setPrompt(radianceManifest.prompt ?? "");
+      const nextOperation = normalizeOperation(radianceManifest.operation);
+      changeOperation(nextOperation);
+      const submitted = isRecord(radianceManifest.submitted_parameters)
+        ? radianceManifest.submitted_parameters
+        : {};
+      const overridden = isRecord(radianceManifest.overridden_parameters)
+        ? radianceManifest.overridden_parameters
+        : {};
+      setParameters({ ...submitted, ...overridden });
+      setOverriddenParameters({ ...overridden });
+      const referenceIds = Array.isArray(radianceManifest.reference_asset_ids)
+        ? radianceManifest.reference_asset_ids.filter(
+            (assetId): assetId is string => typeof assetId === "string",
+          )
+        : [];
+      setReferences(
+        referenceIds.map((assetId) => ({
+          assetId,
+          mediaKind: nextOperation === "edit" ? "edit_image" : "reference",
+        })),
+      );
+    } catch (cause) {
+      if (mountedRef.current && selectedModelRef.current === model) {
+        setError(errorMessage(cause));
+      }
+      throw cause;
+    }
+  }, [changeOperation]);
+
+  useEffect(() => {
+    regenerationHandlerRef.current = restoreRadianceGeneration;
+  }, [restoreRadianceGeneration]);
+  useEffect(
+    () =>
+      registerRadianceRegenerationHandler((asset) =>
+        regenerationHandlerRef.current(asset),
+      ),
+    [],
+  );
+
   useEffect(() => {
     let active = true;
     // Model discovery is an external request; the loading flag is its UI state.
@@ -692,8 +758,6 @@ export function useRadianceGeneration(
     const requestId = ++capabilityRequestRef.current;
     // The selected model invalidates all previously rendered controls.
     setManifest(null);
-    setParameters({});
-    setOverriddenParameters({});
     setIsLoading(true);
     getRadianceCapabilities(model)
       .then((nextManifest) => {

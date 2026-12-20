@@ -1,6 +1,11 @@
 import { useEffect, useLayoutEffect } from "react";
 import { registerPreSaveHook } from "../../core/persistence/preSaveHooks";
+import { revealShellView } from "../../core/shell/shellViewPlacement";
 import { installCompositeSessionPersistence } from "../../features/composite";
+import { canRegenerateRadianceAsset } from "../../features/generation/radiance/regenerator";
+import { useGenerationStore } from "../../features/generation/useGenerationStore";
+import { registerAssetRegenerator } from "../../features/userAssets";
+import { GENERATE_VIEW_ID } from "../layout/hostViewIds";
 import { flushAllBrushMaskCommits } from "../../features/masks/api";
 import {
   useModelWorkStore,
@@ -24,6 +29,18 @@ function applyTimelineSnapshotRequest(
 }
 
 export function useEditorOrchestration(): void {
+  useEffect(
+    () =>
+      registerAssetRegenerator({
+        canRegenerate: canRegenerateRadianceAsset,
+        regenerate: async (asset) => {
+          revealShellView(GENERATE_VIEW_ID);
+          await useGenerationStore.getState().regenerateRadianceAsset(asset);
+        },
+      }),
+    [],
+  );
+
   useEffect(() => {
     const unregisterBrushMaskFlush = registerPreSaveHook(
       flushAllBrushMaskCommits,

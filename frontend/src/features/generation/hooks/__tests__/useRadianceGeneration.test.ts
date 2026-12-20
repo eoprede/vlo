@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
+import { StrictMode } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Asset } from "../../../../types/Asset";
 import type { GenerationDeliveryWebSocket } from "../../services/GenerationDeliveryWebSocket";
+import {
+  canRegenerateRadianceAsset,
+  regenerateRadianceAsset,
+} from "../../radiance/regenerator";
 import type {
   RadianceCapabilityManifest,
   RadianceGenerationJob,
@@ -998,5 +1004,181 @@ describe("useRadianceGeneration", () => {
     );
     expect(job?.operation).toBe("video");
     expect(job?.outputs).toEqual([]);
+  });
+
+  it.each([
+    { operation: "image" as const, eventName: "image_generation" },
+    { operation: "video" as const, eventName: "video_generation" },
+  ])("keeps $operation jobs active through output finalization", async ({ operation, eventName }) => {
+    const socket = makeSocket();
+    mocks.getJobs.mockImplementation(() => new Promise(() => undefined));
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    const generationId = `generation-sequence-${operation}`;
+
+    for (const status of ["completed", "downloading", "succeeded"] as const) {
+      act(() =>
+        socket.emit({
+          type: "radiance_event",
+          data: {
+            generation_id: generationId,
+            status,
+            event: `${eventName}.${status}`,
+            data: {},
+          },
+        }),
+      );
+      await waitFor(() => {
+        expect(
+          result.current.jobs.find((job) => job.generationId === generationId)?.status,
+        ).toBe(status);
+      });
+    }
+  });
+
+  it("reconciles a restored completed job during download after reload", async () => {
+    localStorage.setItem("vlo.radiance.backendInstanceId", "instance-1");
+    localStorage.setItem(
+      "vlo.radiance.activeJobs.project-1",
+      JSON.stringify([storedJob("completed")]),
+    );
+    mocks.getJobs.mockResolvedValue({
+      instance_id: "instance-1",
+      jobs: [
+        {
+          generation_id: "generation-old",
+          job_id: "radiance-old",
+          project_id: "project-1",
+          status: "downloading",
+          operation: "video",
+          model: "model-a",
+        },
+      ],
+      active: [{ generation_id: "generation-old" }],
+      pending: [],
+      queue: {
+        ...emptyQueue(),
+        active: [{ generation_id: "generation-old" }],
+        active_count: 1,
+      },
+    });
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+
+    await waitFor(() => {
+      expect(result.current.jobs[0]?.status).toBe("downloading");
+    });
+  });
+
+  it("retries a failed output import after StrictMode effect replay", async () => {
+    const socket = makeSocket();
+    mocks.fetchOutput.mockReset();
+    mocks.fetchOutput.mockImplementationOnce(async () => {
+      throw new Error("download failed");
+    });
+    mocks.fetchOutput.mockImplementation(async (output: { filename: string; mime_type?: string }) =>
+      new File(["output"], output.filename, { type: output.mime_type ?? "image/png" }),
+    );
+    renderHook(() => useRadianceGeneration(hookOptions(socket)), { wrapper: StrictMode });
+
+    act(() =>
+      socket.emit({
+        type: "radiance_event",
+        data: {
+          generation_id: "generation-strict-retry",
+          status: "succeeded",
+          data: {
+            outputs: [
+              {
+                filename: "retry.png",
+                download_url: "/radiance/outputs/generation-strict-retry/retry.png",
+                mime_type: "image/png",
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+    await waitFor(() => expect(mocks.addLocalAsset).toHaveBeenCalled());
+    expect(mocks.fetchOutput).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends an explicit null while a cleared parameter is omitted", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    await waitFor(() => expect(result.current.manifest?.model).toBe("model-a"));
+
+    act(() => {
+      result.current.setParameter("note", "draft");
+      result.current.setParameter("seed", 42);
+      result.current.clearParameter("seed");
+      result.current.setParameter("note", null);
+    });
+    await act(async () => {
+      await result.current.generate();
+    });
+
+    const request = mocks.generate.mock.calls[0][0];
+    expect(request.parameters).toEqual({ note: null });
+    expect(request.overriddenParameters).toEqual({ note: null });
+  });
+
+  it("restores persisted Radiance regeneration inputs in order", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    await waitFor(() => expect(result.current.manifest?.model).toBe("model-a"));
+    const asset: Asset = {
+      id: "generated-asset",
+      hash: "hash",
+      name: "Generated",
+      type: "image",
+      src: "blob:generated",
+      createdAt: 0,
+      creationMetadata: {
+        source: "generated",
+        workflowName: "",
+        inputs: [],
+        radianceManifest: {
+          provider: "radiance",
+          model: "model-b",
+          prompt: "persisted prompt",
+          operation: "video",
+          submitted_parameters: { seed: 0, note: null },
+          overridden_parameters: { seed: 7 },
+          reference_asset_ids: ["asset-b", "asset-a"],
+        },
+      },
+    };
+
+    await act(async () => {
+      await regenerateRadianceAsset(asset);
+    });
+
+    await waitFor(() => {
+      expect(result.current.selectedModel).toBe("model-b");
+      expect(result.current.manifest?.model).toBe("model-b");
+    });
+    expect(result.current.prompt).toBe("persisted prompt");
+    expect(result.current.operation).toBe("video");
+    expect(result.current.parameters).toEqual({ seed: 7, note: null });
+    expect(result.current.overriddenParameters).toEqual({ seed: 7 });
+    expect(result.current.references).toEqual([
+      { assetId: "asset-b", mediaKind: "reference" },
+      { assetId: "asset-a", mediaKind: "reference" },
+    ]);
+
+    const legacyAsset: Asset = {
+      ...asset,
+      creationMetadata: {
+        source: "generated",
+        workflowName: "Legacy",
+        inputs: [],
+        comfyuiPrompt: { "1": { class_type: "KSampler", inputs: {} } },
+      },
+    };
+    expect(canRegenerateRadianceAsset(legacyAsset)).toBe(false);
+    await expect(regenerateRadianceAsset(legacyAsset)).rejects.toThrow(
+      "Regeneration is unavailable",
+    );
   });
 });
