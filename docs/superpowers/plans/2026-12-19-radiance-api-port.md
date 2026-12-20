@@ -163,12 +163,19 @@
 - Create: `backend/tests/test_radiance_live.py`
 - Create: `backend/tests/test_radiance_live_video.py`
 
-**Interfaces:** Opt-in tests use `RADIANCE_URL`; expensive video tests additionally require `RADIANCE_LIVE_VIDEO=1`. The standalone `backend/scripts/validate_radiance.py` script remains available.
+**Interfaces:** Opt-in tests use `RADIANCE_URL`; expensive video tests additionally require `RADIANCE_LIVE_VIDEO=1`. The standalone `backend/scripts/validate_radiance.py` script remains available. Use `qwen-image` or `qwen-image-2.1-iq8r`, never `qwen-image-2.1-fp8`, and use `minimax-h3-ref2va` for video acceptance.
+
+Live acceptance requirements:
+- Deployed model cards may expose capability flags and limits without a `parameters` mapping. Normalize them into the existing manifest contract or use direct wire tests with an explicit adapter follow-up, and add regression coverage.
+- Submission timeout must exceed model load time (~30s for MiniMax/text, ~10s for Qwen-Image), or preload asynchronously with `POST /admin/models/<name>/load?wait=0`, poll `/v1/models/<name>` state/load progress or `/admin/fleet`, then submit.
+- Before switching away from a running video, `DELETE /v1/videos/:id` and poll job/fleet state until it is actually stopped, allowing one denoise step (~5–30s depending on size and steps).
+- Treat video generation as long-running async: poll job status rather than using a chat-suited request timeout. At 1344×768/50 steps, budget ~20+ minutes or use fewer steps, a smaller size, or turbo LoRA.
+- For text models, handle `reasoning_content` or set reasoning effort appropriately.
 
 - [ ] Add opt-in tests for actual Qwen image generation and editing, SSE partial images, ordered multipart references, cancellation, capability-cache refresh versus cold-model initialization, and model swaps after the required models are installed.
-- [ ] Add separately gated video tests for progress, completion, and download.
+- [ ] Add separately gated video tests for progress, completion, and download, including asynchronous preload/poll, cancellation wait, and long-running async behavior.
 - [ ] With `RADIANCE_URL` unset, run `backend/.venv/bin/python -m pytest backend/tests/test_radiance_live.py backend/tests/test_radiance_live_video.py -q`; expected: SKIP.
-- [ ] Run against deployed Radiance with `RADIANCE_URL=http://192.168.1.110:8000/` and `RADIANCE_LIVE_VIDEO=1` for video tests; expected: PASS before final acceptance.
+- [ ] Run against deployed Radiance with `RADIANCE_URL=http://192.168.1.110:8000/` and `RADIANCE_LIVE_VIDEO=1` for video tests; expected: PASS before final acceptance, or report the exact model/server blocker.
 - [ ] Commit the opt-in live integration suite.
 
 ### Task 8: ComfyUI removal and final verification
