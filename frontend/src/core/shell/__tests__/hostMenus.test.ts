@@ -74,7 +74,7 @@ describe("Wave 3 host menu subjects", () => {
       "app.settings",
       {
         slot: "app.settings",
-        app: { workflowMode: "high_vram", comfyuiConfigured: true },
+        app: { workflowMode: "high_vram" },
       },
     ],
     [
@@ -108,17 +108,17 @@ describe("Wave 3 host menu subjects", () => {
     ).toBe(false);
   });
 
-  it("rejects an app.settings subject carrying project state", () => {
+  it("validates app.settings independently of project state", () => {
     expect(
       hostMenuCatalog.validateSubject("app.settings", {
         slot: "app.settings",
         app: { workflowMode: "default" },
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       hostMenuCatalog.validateSubject("app.settings", {
         slot: "app.project.settings",
-        app: { workflowMode: "default", comfyuiConfigured: false },
+        app: { workflowMode: "default" },
       }),
     ).toBe(false);
   });

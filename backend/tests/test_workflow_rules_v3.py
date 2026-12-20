@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import json
 from pathlib import Path
 
@@ -7,7 +6,6 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from services.comfyui.comfyui_generate import finalize_backend_response
 from services.gen_pipeline.context import BackendPipelineContext
 from services.gen_pipeline.processors.mask_crop import create_mask_crop_processor
 from services.gen_pipeline.processors.utils.aspect_ratio_processing import (
@@ -863,39 +861,6 @@ def test_iter_pipeline_stages_uses_explicit_after_dependencies():
         "custom_aspect",
         "mask_processing",
     ]
-
-
-def test_finalize_backend_response_serializes_pipeline_outputs():
-    ctx = BackendPipelineContext(
-        client=httpx.AsyncClient(base_url="http://example.test"),
-        client_id="client",
-        workflow={"1": {"inputs": {}}},
-        pipeline_outputs={
-            "mask_processing": {
-                "mask_crop_metadata": {"mode": "full"},
-                "processed_mask_bytes": b"abc",
-            }
-        },
-        comfyui_response=httpx.Response(
-            200,
-            json={
-                "prompt_id": "prompt-1",
-                "number": 1,
-                "node_errors": {},
-            },
-        ),
-    )
-
-    result = finalize_backend_response(ctx)
-    payload = json.loads(result.content)
-
-    assert payload["pipeline_outputs"]["mask_processing"]["mask_crop_metadata"] == {
-        "mode": "full"
-    }
-    assert payload["pipeline_outputs"]["mask_processing"]["processed_mask_video"] == (
-        base64.b64encode(b"abc").decode("ascii")
-    )
-    assert "processed_mask_bytes" not in payload["pipeline_outputs"]["mask_processing"]
 
 
 def test_pipeline_control_source_defaults_to_client_for_widget():

@@ -9,11 +9,7 @@ declareHostMenus();
 const SETTINGS_PAYLOAD = {
   settings: {
     workflowMode: "high_vram",
-    comfyuiUrl: "http://127.0.0.1:8188",
-    comfyuiInstallDir: "/opt/ComfyUI",
-    comfyuiInstallVerification: null,
     highVramPromptStatus: "accepted",
-    comfyuiInstallDirPromptStatus: "accepted",
   },
   hardware: {
     vram: { totalMb: 49152, source: "nvidia_smi", meetsHighVramThreshold: true },
@@ -21,7 +17,6 @@ const SETTINGS_PAYLOAD = {
   },
   recommendations: {
     shouldPromptForHighVram: false,
-    shouldPromptForComfyuiInstallDir: false,
   },
 };
 
@@ -79,7 +74,7 @@ describe("AppSettingsMenu", () => {
       expect(
         hostMenuCatalog.validateSubject("app.settings", {
           slot: "app.settings",
-          app: { workflowMode: "high_vram", comfyuiConfigured: true },
+          app: { workflowMode: "high_vram" },
         }),
       ).toBe(true);
     });

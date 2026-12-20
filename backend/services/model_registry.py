@@ -13,9 +13,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from config import SAM2_SEARCH_PATHS, SAM_AUDIO_SEARCH_PATHS
-from services.comfyui.comfyui_client import get_comfyui_url
 from services.download_service import DownloadFileSpec
-from services.runtime_settings import get_comfyui_install_dir
 from services.sam2.sam2_discovery import discover_sam2_models
 from services.sam_audio.sam_audio_discovery import discover_sam_audio_models
 from services.workflow_bundles import find_workflow
@@ -107,13 +105,17 @@ SAM_AUDIO_MODELS: dict[str, dict] = {
 }
 
 
-def is_comfyui_local() -> bool:
-    """Whether the configured ComfyUI runs on this machine.
+def get_comfyui_url() -> str:
+    """Legacy workflow-download endpoint configuration, not a generation client."""
+    return "http://127.0.0.1:8188"
 
-    Downloads land in the local install directory, so they are only meaningful
-    when that install is the one serving requests. A local install paired with
-    a remote ComfyUI URL would fetch models the remote never sees.
-    """
+
+def get_comfyui_install_dir() -> Path | None:
+    """Legacy workflow-download destination; Radiance generation does not use it."""
+    return None
+
+
+def is_comfyui_local() -> bool:
     hostname = urlparse(get_comfyui_url()).hostname
     if not hostname:
         return False

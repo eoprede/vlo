@@ -19,8 +19,8 @@ const GROUP_LABELS: Readonly<Record<string, string>> = {
 /**
  * Install-wide settings, hosted on the project landing page.
  *
- * These outlive any single project: workflow mode, the ComfyUI URL and install
- * directory all persist to `app_settings.json` next to the backend, and
+ * These outlive any single project: workflow mode and runtime preferences
+ * persist to `app_settings.json` next to the backend, and
  * extensions activate at page load. Project-scoped settings live in the
  * editor's `ProjectSettingsMenu` instead.
  */
@@ -29,7 +29,6 @@ export function AppSettingsMenu() {
   const [extensionManagerOpen, setExtensionManagerOpen] = useState(false);
   const [runtimeSettingsOpen, setRuntimeSettingsOpen] = useState(false);
   const [workflowMode, setWorkflowMode] = useState<WorkflowMode>("default");
-  const [comfyuiConfigured, setComfyuiConfigured] = useState(false);
   const open = Boolean(anchorEl);
 
   // Refreshed whenever the menu opens so the subject reflects edits made in the
@@ -41,7 +40,6 @@ export function AppSettingsMenu() {
     void getRuntimeSettings({ signal: controller.signal })
       .then((payload) => {
         setWorkflowMode(payload.settings.workflowMode);
-        setComfyuiConfigured(Boolean(payload.settings.comfyuiInstallDir));
       })
       .catch(() => {
         // The menu stays usable when the optional local-runtime API is absent.
@@ -53,9 +51,9 @@ export function AppSettingsMenu() {
   const subject = useMemo<HostMenuSubject<"app.settings">>(
     () => ({
       slot: "app.settings",
-      app: { workflowMode, comfyuiConfigured },
+      app: { workflowMode },
     }),
-    [workflowMode, comfyuiConfigured],
+    [workflowMode],
   );
 
   const items: HostMenuItemDescriptor[] = [

@@ -347,20 +347,6 @@ def test_auto_device_resolves_without_claiming_proof() -> None:
     assert report.proven is False
 
 
-def test_invalid_comfyui_url_is_config_missing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from services.comfyui import comfyui_client
-
-    monkeypatch.setattr(comfyui_client, "_comfyui_url", "file:///tmp/comfyui")
-
-    capability = get_capability("comfyui")
-    config_check = _check(capability, "config.url")
-
-    assert capability.state is CapabilityState.BLOCKED
-    assert config_check.code is FailureCode.CONFIG_MISSING
-
-
 # --------------------------------------------------------------------------
 # The registry as a whole
 # --------------------------------------------------------------------------

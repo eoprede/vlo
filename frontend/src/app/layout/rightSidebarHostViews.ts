@@ -85,8 +85,8 @@ export function declareRightSidebarHostViews(): void {
     component: renderEffectsPanel,
   });
   hostViewRegistry.registerHostView({
-    // What the machine is doing, in one place: local model work and ComfyUI
-    // generations share one GPU, so their queues are one queue. Off by
+    // What the machine is doing, in one place: native model workloads share
+    // one GPU, so their queues are one queue. Off by
     // default — the queue is diagnostic, and the admission gate it reports on
     // runs from the editor's orchestration whether or not this panel exists.
     id: "host.queue",

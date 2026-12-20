@@ -3,7 +3,6 @@ import { API_BASE_URL } from "../../../config";
 import type { Asset, RadianceGenerationManifest } from "../../../types/Asset";
 import { useProjectStore } from "../../project";
 import { useAssetStore } from "../../userAssets";
-import { useGenerationStore } from "../useGenerationStore";
 import { GenerationDeliveryWebSocket } from "../services/GenerationDeliveryWebSocket";
 import type {
   GenerationDeliveryManifest,
@@ -34,7 +33,6 @@ import type {
   RadianceQueueStatus,
   RadianceReferenceInput,
 } from "../radiance/types";
-import type { GenerationJob } from "../types";
 import { filterReferencesForOperation } from "../radiance/capabilities";
 
 const RADIANCE_ACTIVE_JOBS_STORAGE_PREFIX = "vlo.radiance.activeJobs.";
@@ -446,49 +444,6 @@ function normalizeQueue(
   };
 }
 
-function legacyStatus(status: RadianceGenerationStatus): GenerationJob["status"] {
-  if (status === "succeeded" || status === "completed") return "completed";
-  if (TERMINAL_STATUSES.has(status)) return "error";
-  if (status === "submitting" || status === "queued") return "queued";
-  return "running";
-}
-
-function toGenerationJob(job: RadianceGenerationJob): GenerationJob {
-  return {
-    id: job.generationId,
-    deliveryId: job.jobId,
-    status: legacyStatus(job.status),
-    progress: job.progress,
-    currentNode: null,
-    outputs: job.outputs.map((output) => ({
-      filename: output.filename,
-      subfolder: output.subfolder ?? "",
-      type: output.type ?? "radiance",
-      viewUrl: output.url,
-      download_url: output.url,
-      mime_type: output.mimeType,
-    })),
-    error: job.error,
-    submittedAt: job.createdAt,
-    completedAt: TERMINAL_STATUSES.has(job.status) ? job.updatedAt : null,
-    provider: "radiance",
-    radianceStatus: job.status,
-    generationId: job.generationId,
-    operation: job.operation,
-    model: job.model,
-    ...(job.manifest
-      ? {
-          generationMetadata: {
-            source: "generated" as const,
-            workflowName: "",
-            inputs: [],
-            radianceManifest: job.manifest,
-          },
-        }
-      : {}),
-  };
-}
-
 function deliveryEventFromManifest(
   manifest: GenerationDeliveryManifest,
 ): RadianceDeliveryEvent | null {
@@ -496,11 +451,8 @@ function deliveryEventFromManifest(
   const contextGenerationId = typeof context?.generation_id === "string"
     ? context.generation_id
     : null;
-  // ComfyUI deliveries share the same socket but are not Radiance jobs.
-  if (
-    context?.provider === "comfyui" ||
-    (context?.provider !== "radiance" && !contextGenerationId)
-  ) {
+  // Deliveries without a Radiance marker or generation id are not Radiance jobs.
+  if (context?.provider !== "radiance" && !contextGenerationId) {
     return null;
   }
   const generationId = contextGenerationId ?? manifest.prompt_id;
@@ -536,10 +488,9 @@ export function useRadianceGeneration(
 ): RadianceGenerationController {
   const storeProject = useProjectStore((state) => state.project);
   const storeAssets = useAssetStore((state) => state.assets);
-  const storeDeliveryClient = useGenerationStore((state) => state.deliveryClient);
   const projectId = options.projectId === undefined ? storeProject?.id ?? null : options.projectId;
   const assets = options.assets ?? storeAssets;
-  const deliveryClient = options.deliveryClient === undefined ? storeDeliveryClient : options.deliveryClient;
+  const deliveryClient = options.deliveryClient ?? null;
 
   const [models, setModels] = useState<RadianceModelInfo[]>([]);
   const [selectedModel, setSelectedModel] = useState("");
@@ -853,21 +804,6 @@ export function useRadianceGeneration(
       JSON.stringify(activeJobs),
     );
   }, [jobs, projectId]);
-
-  useEffect(() => {
-    if (typeof useGenerationStore.setState !== "function") return;
-    useGenerationStore.setState((state) => {
-      const nextJobs = new Map(state.jobs);
-      for (const job of jobs) nextJobs.set(job.generationId, toGenerationJob(job));
-      const activeRadianceJob = [...nextJobs.values()].find((job) =>
-        job.provider === "radiance" && (job.status === "queued" || job.status === "running"),
-      );
-      return {
-        jobs: nextJobs,
-        activeJobId: activeRadianceJob?.id ?? state.activeJobId,
-      };
-    });
-  }, [jobs]);
 
   const setParameter = useCallback((name: string, value: unknown) => {
     setParameters((current) => ({ ...current, [name]: value }));

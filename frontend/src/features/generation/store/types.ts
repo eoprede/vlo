@@ -1,17 +1,10 @@
 import type { Asset } from "../../../types/Asset";
-import type {
-  RuntimeSettingsPatch,
-  RuntimeStatus,
-} from "../../../types/RuntimeStatus";
 import type { TimelineSelection } from "../../../types/TimelineTypes";
 import type {
   DerivedMaskMapping,
   GenerationPlan,
   SlotValue,
 } from "../pipeline/types";
-import type { ComfyUIWebSocket } from "../services/ComfyUIWebSocket";
-import type { GenerationDeliveryWebSocket } from "../services/GenerationDeliveryWebSocket";
-import type { WorkflowWarningSummary } from "../services/workflowBridge";
 import type {
   GenerationBakedEditOrigin,
   GenerationJob,
@@ -32,11 +25,7 @@ import type {
   GenerationPanelValuesSnapshot,
 } from "../persistence/generationPanelSnapshot";
 
-export type ComfyUIConnectionStatus =
-  | "disconnected"
-  | "connecting"
-  | "connected"
-  | "error";
+export type WorkflowWarningSummary = Record<string, unknown>;
 
 export interface TempWorkflow {
   // `null` until graphToPrompt has produced an API workflow for this temp
@@ -158,7 +147,7 @@ export interface GenerationWorkflowState {
    *
    * Used by `registerWorkflowFromEditor` to delay destructive rule
    * replacement until a second confirming read, so a transient partial
-   * `activeState` read from the iframe (e.g. ComfyUI mid-update during a
+   * `activeState` read from the iframe (e.g. legacy provider mid-update during a
    * model change/close) cannot strand the panel with empty rules.
    */
   suspectRuleLossCount: number;
@@ -293,7 +282,7 @@ export interface GenerationWorkflowState {
   fetchWorkflows: () => Promise<void>;
   loadWorkflow: (filename: string) => Promise<void>;
   loadWorkflowFromAssetMetadata: (asset: Asset) => Promise<void>;
-  /** Re-run ComfyUI's missing-model pipeline in the iframe (after model
+  /** Re-run legacy provider's missing-model pipeline in the iframe (after model
    * downloads land on disk) and refresh `workflowWarning` from the new
    * pendingWarnings. Cheap compared to loadWorkflow. Returns `true` when
    * the iframe call ran (regardless of whether warnings still remain);
@@ -302,40 +291,7 @@ export interface GenerationWorkflowState {
 }
 
 export interface GenerationRuntimeState {
-  connectionStatus: ComfyUIConnectionStatus;
-  runtimeStatus: RuntimeStatus | null;
-  runtimeStatusError: string | null;
-  /**
-   * Total items in ComfyUI's single global queue (running + pending) across
-   * every client, from the broadcast `status` event. vlo submits serially so it
-   * keeps at most one job in that queue; a value above vlo's own in-flight count
-   * means the editor iframe (or another client) is also using ComfyUI. `null`
-   * until the first status frame. */
-  comfyQueueRemaining: number | null;
-  comfyuiDirectUrl: string | null;
-  wsClient: ComfyUIWebSocket | null;
-  deliveryClient: GenerationDeliveryWebSocket | null;
-  deliveryConnectionStatus: ComfyUIConnectionStatus;
-  objectInfoSynced: boolean;
   rawObjectInfo: Record<string, unknown> | null;
-  inputNodeMap: import("../constants/inputNodeMap").InputNodeMap | null;
-  editorNeedsReconnect: boolean;
-  editorReconnectSignal: number;
-  /** Whether the fullscreen ComfyUI editor overlay is showing. Store-owned so
-   * surfaces outside the generation panel (e.g. the left sidebar's asset
-   * browser, which must not double-mount) can react to it. */
-  editorOpen: boolean;
-  setEditorOpen: (open: boolean) => void;
-  setEditorNeedsReconnect: (required: boolean) => void;
-  requestEditorReconnect: () => void;
-  connect: () => void;
-  disconnect: () => void;
-  refreshRuntimeStatus: (options?: {
-    force?: boolean;
-  }) => Promise<RuntimeStatus | null>;
-  updateRuntimeSettings: (patch: RuntimeSettingsPatch) => Promise<void>;
-  updateComfyUrl: (url: string) => Promise<void>;
-  syncObjectInfo: () => Promise<void>;
 }
 
 export interface GenerationJobState {
@@ -383,11 +339,11 @@ export interface GenerationExecutionState {
   resumeGenerationQueueAfterGpuRelease: () => void;
   /**
    * Drop every generation that has not started: plans still awaiting local
-   * preprocessing, and the prompts already sitting in ComfyUI's queue. Leaves
+   * preprocessing, and the prompts already sitting in legacy provider's queue. Leaves
    * the running prompt alone.
    */
   clearGenerationQueue: () => Promise<void>;
-  /** Remove one not-yet-started prompt from ComfyUI's queue. */
+  /** Remove one not-yet-started prompt from legacy provider's queue. */
   cancelQueuedGeneration: (promptId: string) => Promise<void>;
   interruptCurrentGeneration: () => Promise<void>;
   cancelGeneration: () => Promise<void>;

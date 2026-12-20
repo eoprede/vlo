@@ -201,6 +201,7 @@
 # The feature's front door: what the extension generation adapter may import at
 # all, the same role `panelUI/index.ts` plays for `runtime.panelUi`.
 /frontend/src/features/generation/index.ts extension-surface=adapter
+/frontend/src/features/generation/useGenerationStore.ts extension-surface=adapter
 # Text-input authorship claims (1C). Owner-neutral: the registry knows a label
 # and a reason, and the panel reads it directly while the adapter adds
 # activation ownership.
@@ -220,6 +221,7 @@
 /frontend/src/features/generation/components/GenerationPanelSectionHost.tsx extension-surface=adapter
 /frontend/src/features/extensions/components/frontendExtensionActivationContext.ts extension-surface=host
 /frontend/src/features/extensions/generation/ExtensionGenerationPanelSections.tsx extension-surface=adapter
+/frontend/src/features/extensions/generation/GenerationInputCapture.ts extension-surface=adapter
 /frontend/src/features/extensions/generation/ExtensionGenerationPanelSectionMount.tsx extension-surface=adapter
 /backend/services/workflow_rules/schema/models.py extension-surface=host
 /backend/services/workflow_rules/schema/resolved_workflow_rules.schema.json extension-surface=authoring

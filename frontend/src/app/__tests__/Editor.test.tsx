@@ -70,21 +70,6 @@ vi.mock("../../features/userAssets", () => ({
   ),
 }));
 
-vi.mock("../../features/generation", () => ({
-  canRegenerateFromAssetMetadata: vi.fn(() => false),
-  installGenerationPanelPersistence: vi.fn(() => () => {}),
-  COMFYUI_CANVAS_DROP_ID: "comfyui-editor-canvas-drop",
-  COMFYUI_EDITOR_DROP_SINK_ID: "comfyui-editor-drop-sink",
-  useGenerationStore: Object.assign(
-    (selector: (state: unknown) => unknown) => selector({ editorOpen: false }),
-    {
-      getState: () => ({
-        loadWorkflowFromAssetMetadata: vi.fn(),
-      }),
-    },
-  ),
-}));
-
 vi.mock("../../features/text", () => ({
   TextPanel: () => <div data-testid="text-panel">Text</div>,
 }));

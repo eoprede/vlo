@@ -19,7 +19,6 @@ from typing import Any
 
 from .catalogue import (
     BEATS_CAPABILITY_ID,
-    COMFYUI_CAPABILITY_ID,
     DESCRIPTORS,
     SAM2_CAPABILITY_ID,
     SAM_AUDIO_CAPABILITY_ID,
@@ -105,7 +104,6 @@ from .profiles import (
 )
 from .providers import (
     CapabilityProvider,
-    ComfyUIProvider,
     DescriptorProvider,
 )
 from .runtimes import LazyRuntime, RuntimeLoad, lazy_runtime, reset_lazy_runtimes
@@ -113,12 +111,8 @@ from .subprocess_probe import invalidate_probe_cache
 
 
 #: Capabilities the descriptor shape does not fit, implemented directly against
-#: :class:`CapabilityProvider`. ComfyUI is the standing example: no package to
-#: probe, no local device, no model files, and a reachability test rather than a
-#: load. Forcing it into the table would mean a descriptor that is mostly
-#: ``None`` plus an escape hatch — and a table with an escape hatch stops being
-#: a table.
-_HAND_WRITTEN: tuple[CapabilityProvider, ...] = (ComfyUIProvider(),)
+#: :class:`CapabilityProvider`.
+_HAND_WRITTEN: tuple[CapabilityProvider, ...] = ()
 
 _REGISTRY_LOCK = threading.Lock()
 _REGISTRY_CACHE: (
@@ -318,7 +312,6 @@ __all__ = [
     "INSTALLABLE_PROFILE_IDS",
     "PROFILES",
     "BEATS_CAPABILITY_ID",
-    "COMFYUI_CAPABILITY_ID",
     "SAM2_CAPABILITY_ID",
     "SAM_AUDIO_CAPABILITY_ID",
     "STAGE_ORDER",

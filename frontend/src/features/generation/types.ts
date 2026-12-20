@@ -133,7 +133,7 @@ export interface GenerationJob {
   saveImageWebsocketNodeIds?: ReadonlySet<string>;
   preparedMaskFile?: File | null;
   /** Provider identity lets shared store actions use the correct backend API. */
-  provider?: "comfyui" | "radiance";
+  provider?: "radiance";
   radianceStatus?: import("./radiance/types").RadianceGenerationStatus;
   generationId?: string;
   operation?: import("./radiance/types").RadianceOperation;

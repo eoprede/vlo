@@ -675,7 +675,7 @@ describe("useRadianceGeneration", () => {
     });
   });
 
-  it("ignores adopted ComfyUI deliveries without a provider marker", () => {
+  it("ignores legacy deliveries without a provider marker", () => {
     const socket = makeSocket();
     const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
 
@@ -686,7 +686,7 @@ describe("useRadianceGeneration", () => {
           delivery: {
             delivery_id: "adopted-1",
             project_id: "project-1",
-            prompt_id: "comfy-prompt",
+            prompt_id: "legacy-prompt",
             status: "completed_pending_ack",
             generation_metadata: { source: "generated", workflowName: "Legacy", inputs: [] },
             outputs: [

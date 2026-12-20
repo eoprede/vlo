@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { captureGenerationDraftInput } from "../../generation/services/GenerationInputCapture";
+import { captureGenerationDraftInput } from "./GenerationInputCapture";
 import { nativeDraftFor } from "./extensionGenerationInputsDraft";
 
 interface ExtensionGenerationDraftCaptureProps {

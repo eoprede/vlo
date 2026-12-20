@@ -213,11 +213,6 @@ describe("useMaskPanel", () => {
         mode: "development",
         frontendBuildPresent: true,
       },
-      comfyui: {
-        status: "disconnected",
-        url: "",
-        error: null,
-      },
       sam2: {
         status: "unavailable",
         error: "SAM2 disabled in tests",
@@ -259,11 +254,6 @@ describe("useMaskPanel", () => {
         status: "ok",
         mode: "development",
         frontendBuildPresent: true,
-      },
-      comfyui: {
-        status: "disconnected",
-        url: "",
-        error: null,
       },
       sam2: {
         status: "available",
@@ -1088,7 +1078,6 @@ describe("useMaskPanel", () => {
     function sam2Available() {
       vi.mocked(getRuntimeStatus).mockResolvedValue({
         backend: { status: "ok", mode: "development", frontendBuildPresent: true },
-        comfyui: { status: "disconnected", url: "", error: null },
         sam2: { status: "available", error: null },
       } satisfies RuntimeStatus);
     }

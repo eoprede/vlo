@@ -1,8 +1,8 @@
-import { generationSessionService } from "./GenerationSessionService";
+import { generationSessionService } from "../../generation/services/GenerationSessionService";
 import { useExtractStore } from "../../../core/extract/useExtractStore";
 import { useTimelineSelectionStore } from "../../timelineSelection";
-import type { GenerationCapturedMedia } from "../utils/capturedMedia";
-import type { GenerationInputsDraftController } from "../draft/generationInputsDraftController";
+import type { GenerationCapturedMedia } from "../../generation/utils/capturedMedia";
+import type { GenerationInputsDraftController } from "../../generation/draft/generationInputsDraftController";
 
 export interface GenerationCaptureDestination {
   complete(capture: GenerationCapturedMedia): Promise<void>;

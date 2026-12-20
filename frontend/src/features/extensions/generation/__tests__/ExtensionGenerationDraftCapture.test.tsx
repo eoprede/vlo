@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ExtensionGenerationDraftCapture } from "../ExtensionGenerationDraftCapture";
 import { createScopedInputsDraft } from "../extensionGenerationInputsDraft";
 import { createGenerationInputsDraft } from "../../../generation/draft/generationInputsDraftController";
-import { captureGenerationDraftInput, registerGenerationInputCapture, type GenerationCaptureDestination } from "../../../generation/services/GenerationInputCapture";
+import { captureGenerationDraftInput, registerGenerationInputCapture, type GenerationCaptureDestination } from "../GenerationInputCapture";
 import { mountGenerationSession } from "../../../../testUtils/generationSession";
 import { useExtractStore } from "../../../../core/extract/useExtractStore";
 import { useTimelineSelectionStore } from "../../../timelineSelection";

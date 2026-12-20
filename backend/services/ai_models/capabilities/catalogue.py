@@ -40,7 +40,6 @@ from .profiles import BASE_PROFILE_ID, SAM2_PROFILE_ID, SAM_AUDIO_PROFILE_ID
 SAM2_CAPABILITY_ID = "sam2"
 SAM_AUDIO_CAPABILITY_ID = "sam-audio"
 BEATS_CAPABILITY_ID = "beat-this"
-COMFYUI_CAPABILITY_ID = "comfyui"
 
 _PROVIDERS_MODULE = "services.ai_models.capabilities.providers"
 
@@ -311,7 +310,6 @@ def unregister_descriptor(capability_id: str) -> None:
 __all__ = [
     "BEATS_CAPABILITY_ID",
     "BEATS_DESCRIPTOR",
-    "COMFYUI_CAPABILITY_ID",
     "DESCRIPTORS",
     "SAM2_CAPABILITY_ID",
     "SAM2_DESCRIPTOR",

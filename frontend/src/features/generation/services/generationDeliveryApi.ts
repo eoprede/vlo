@@ -1,4 +1,3 @@
-import { API_BASE_URL } from "../../../config";
 import type { GeneratedCreationMetadata } from "../../../types/Asset";
 import type {
   AspectRatioProcessingMetadata,
@@ -19,14 +18,7 @@ export interface GenerationDeliveryManifest {
   project_id: string;
   prompt_id: string | null;
   client_id?: string | null;
-  // "cancelled" is terminal like "error", and carries the same `error` text —
-  // it says the generation was stopped on purpose rather than that it failed.
-  status:
-    | "queued"
-    | "running"
-    | "completed_pending_ack"
-    | "error"
-    | "cancelled";
+  status: "queued" | "running" | "completed_pending_ack" | "error" | "cancelled";
   progress?: number | null;
   current_node?: string | null;
   error?: string | null;
@@ -75,28 +67,18 @@ export interface GenerationDeliveryRadianceEventMessage {
   project_id?: string;
 }
 
+export interface GenerationDeliveryUpdateMessage {
+  type: "delivery_update";
+  data: { delivery: GenerationDeliveryManifest };
+}
+
 export interface GenerationDeliverySnapshotMessage {
   type: "snapshot";
   data: {
     project_id: string;
-    deliveries: GenerationDeliveryManifest[];
+    deliveries?: GenerationDeliveryManifest[];
     instance_id?: string;
     provider_events?: RadianceDeliveryEvent[];
-  };
-}
-
-export interface GenerationDeliveryUpdateMessage {
-  type: "delivery_update";
-  data: {
-    delivery: GenerationDeliveryManifest;
-  };
-}
-
-export interface GenerationDeliveryRemovedMessage {
-  type: "delivery_removed";
-  data: {
-    delivery_id: string;
-    prompt_id?: string | null;
   };
 }
 
@@ -104,9 +86,8 @@ export type GenerationDeliveryMessage =
   | GenerationDeliveryLeaseStateMessage
   | GenerationDeliveryHandshakeMessage
   | GenerationDeliveryRadianceEventMessage
-  | GenerationDeliverySnapshotMessage
   | GenerationDeliveryUpdateMessage
-  | GenerationDeliveryRemovedMessage;
+  | GenerationDeliverySnapshotMessage;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -123,127 +104,9 @@ function isGenerationDeliveryMessage(
     value.type === "lease_state" ||
     value.type === "handshake" ||
     value.type === "radiance_event" ||
-    value.type === "snapshot" ||
     value.type === "delivery_update" ||
-    value.type === "delivery_removed"
+    value.type === "snapshot"
   );
-}
-
-async function throwRequestError(operation: string, response: Response): Promise<never> {
-  const message = (await response.text()).trim();
-  throw new Error(
-    message.length > 0 ? `${operation} failed: ${message}` : `${operation} failed (${response.status})`,
-  );
-}
-
-export async function getPendingDeliveries(
-  projectId: string,
-): Promise<GenerationDeliveryManifest[]> {
-  const response = await fetch(
-    `${API_BASE_URL}/app/generation-delivery/projects/${encodeURIComponent(projectId)}/pending`,
-  );
-  if (!response.ok) {
-    await throwRequestError("Pending deliveries fetch", response);
-  }
-
-  const payload = (await response.json()) as {
-    deliveries?: GenerationDeliveryManifest[];
-  };
-  return Array.isArray(payload.deliveries) ? payload.deliveries : [];
-}
-
-export async function registerIframeGenerationClient(
-  projectId: string,
-  clientId: string,
-  bindingVersion: number,
-): Promise<void> {
-  const response = await fetch(
-    `${API_BASE_URL}/app/generation-delivery/projects/${encodeURIComponent(
-      projectId,
-    )}/iframe-clients/${encodeURIComponent(clientId)}`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ binding_version: bindingVersion }),
-    },
-  );
-  if (!response.ok) {
-    await throwRequestError("Iframe client registration", response);
-  }
-  const payload = (await response.json()) as {
-    accepted?: boolean;
-    project_id?: string;
-  };
-  if (payload.accepted !== true || payload.project_id !== projectId) {
-    throw new Error("Iframe client registration was superseded");
-  }
-}
-
-export async function adoptIframeGeneration(
-  projectId: string,
-  promptId: string,
-  options: {
-    workflowName?: string;
-    generationMetadata?: Pick<
-      GeneratedCreationMetadata,
-      "inputs" | "maskCropMetadata" | "targetResolution"
-    >;
-  } = {},
-): Promise<void> {
-  const response = await fetch(
-    `${API_BASE_URL}/app/generation-delivery/projects/${encodeURIComponent(projectId)}/adopt`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        prompt_id: promptId,
-        workflow_name: options.workflowName,
-        generation_metadata: options.generationMetadata,
-      }),
-    },
-  );
-  if (!response.ok) {
-    await throwRequestError("Adopt in-editor generation", response);
-  }
-}
-
-export async function reportIframeGenerationProgress(
-  projectId: string,
-  promptId: string,
-  progress: { progress: number; node: string | null },
-): Promise<void> {
-  const response = await fetch(
-    `${API_BASE_URL}/app/generation-delivery/projects/${encodeURIComponent(
-      projectId,
-    )}/adopt/${encodeURIComponent(promptId)}/progress`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(progress),
-    },
-  );
-  // Progress is best-effort. A 404 just means the adopt has not landed yet or
-  // the run already settled via the backstop; don't surface those as errors.
-  if (!response.ok && response.status !== 404) {
-    await throwRequestError("Report in-editor generation progress", response);
-  }
-}
-
-export async function fetchDeliveryFileAsFile(
-  fileRef: GenerationDeliveryFileRef | null | undefined,
-): Promise<File | null> {
-  if (!fileRef) {
-    return null;
-  }
-
-  const response = await fetch(fileRef.download_url);
-  if (!response.ok) {
-    await throwRequestError("Delivery file fetch", response);
-  }
-  const blob = await response.blob();
-  return new File([blob], fileRef.filename, {
-    type: fileRef.mime_type ?? blob.type,
-  });
 }
 
 export function parseGenerationDeliveryMessage(

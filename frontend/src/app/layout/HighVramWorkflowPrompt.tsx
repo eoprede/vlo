@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Alert,
   Button,
@@ -8,7 +8,14 @@ import {
   DialogTitle,
   Typography,
 } from "@mui/material";
-import { useGenerationStore } from "../../features/generation";
+import {
+  getRuntimeStatus,
+  updateRuntimeSettings,
+} from "../../services/runtimeApi";
+import type {
+  RuntimeStatus,
+  RuntimeSettingsPatch,
+} from "../../types/RuntimeStatus";
 
 function formatVram(totalMb: number | null | undefined): string {
   if (typeof totalMb !== "number") return "48 GB or more";
@@ -16,41 +23,35 @@ function formatVram(totalMb: number | null | undefined): string {
 }
 
 export function HighVramWorkflowPrompt() {
-  const runtimeStatus = useGenerationStore((state) => state.runtimeStatus);
-  const updateRuntimeSettings = useGenerationStore(
-    (state) => state.updateRuntimeSettings,
-  );
+  const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [dismissedThisSession, setDismissedThisSession] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void getRuntimeStatus()
+      .then((status) => {
+        if (active) setRuntimeStatus(status);
+      })
+      .catch(() => {
+        // The prompt remains closed when runtime status is unavailable.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const shouldPrompt =
     runtimeStatus?.recommendations?.shouldPromptForHighVram === true &&
     !dismissedThisSession;
 
-  const handleAccept = async () => {
+  const saveChoice = async (patch: RuntimeSettingsPatch) => {
     setBusy(true);
     setError(null);
     try {
-      await updateRuntimeSettings({
-        workflowMode: "high_vram",
-        highVramPromptStatus: "accepted",
-      });
-      setDismissedThisSession(true);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to enable high VRAM mode",
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleDecline = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await updateRuntimeSettings({ highVramPromptStatus: "declined" });
+      await updateRuntimeSettings(patch);
+      setRuntimeStatus(await getRuntimeStatus());
       setDismissedThisSession(true);
     } catch (err) {
       setError(
@@ -62,7 +63,7 @@ export function HighVramWorkflowPrompt() {
   };
 
   return (
-    <Dialog open={shouldPrompt} onClose={() => void handleDecline()}>
+    <Dialog open={shouldPrompt} onClose={() => void saveChoice({ highVramPromptStatus: "declined" })}>
       <DialogTitle>Use High VRAM Workflows?</DialogTitle>
       <DialogContent>
         {error ? (
@@ -77,12 +78,20 @@ export function HighVramWorkflowPrompt() {
         </Typography>
       </DialogContent>
       <DialogActions>
-        <Button onClick={() => void handleDecline()} disabled={busy}>
+        <Button
+          onClick={() => void saveChoice({ highVramPromptStatus: "declined" })}
+          disabled={busy}
+        >
           Not now
         </Button>
         <Button
           variant="contained"
-          onClick={() => void handleAccept()}
+          onClick={() =>
+            void saveChoice({
+              workflowMode: "high_vram",
+              highVramPromptStatus: "accepted",
+            })
+          }
           disabled={busy}
         >
           Use High VRAM

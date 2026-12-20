@@ -1,19 +1,9 @@
-import type {
-  GenerationDeliveryMessage,
-} from "./generationDeliveryApi";
+import type { GenerationDeliveryMessage } from "./generationDeliveryApi";
 import { parseGenerationDeliveryMessage } from "./generationDeliveryApi";
-import {
-  parseBinaryPreviewPayload,
-  type ParsedBinaryPreview,
-  type PreviewSequenceMetadata,
-} from "./previewBinary";
 
 export type GenerationDeliveryConnectionState = "connected" | "disconnected";
 export type GenerationDeliveryMessageHandler = (
   message: GenerationDeliveryMessage,
-) => void;
-export type GenerationDeliveryPreviewHandler = (
-  preview: ParsedBinaryPreview,
 ) => void;
 export type GenerationDeliveryConnectionChangeHandler = (
   state: GenerationDeliveryConnectionState,
@@ -27,13 +17,8 @@ export class GenerationDeliveryWebSocket {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private shouldReconnect = true;
   private readonly messageHandlers = new Set<GenerationDeliveryMessageHandler>();
-  private readonly previewHandlers =
-    new Set<GenerationDeliveryPreviewHandler>();
-  private readonly connectionChangeHandlers =
-    new Set<GenerationDeliveryConnectionChangeHandler>();
-  private readonly previewSequenceMetadataByNodeId = new Map<
-    string,
-    PreviewSequenceMetadata
+  private readonly connectionChangeHandlers = new Set<
+    GenerationDeliveryConnectionChangeHandler
   >();
 
   constructor(
@@ -63,7 +48,6 @@ export class GenerationDeliveryWebSocket {
     }
 
     this.shouldReconnect = true;
-
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const query = new URLSearchParams({ projectId: this.projectId });
     if (this.previousInstanceId) {
@@ -74,7 +58,6 @@ export class GenerationDeliveryWebSocket {
       `/app/generation-delivery/ws?${query.toString()}`;
 
     this.ws = new WebSocket(wsUrl);
-    this.ws.binaryType = "arraybuffer";
     this.ws.onopen = () => {
       if (this.reconnectTimer) {
         clearTimeout(this.reconnectTimer);
@@ -83,47 +66,22 @@ export class GenerationDeliveryWebSocket {
       this.notifyConnectionChange("connected");
     };
     this.ws.onmessage = (event: MessageEvent) => {
-      if (event.data instanceof ArrayBuffer) {
-        const parsed = parseBinaryPreviewPayload(event.data, (nodeId) =>
-          this.findPreviewSequenceMetadata(nodeId),
-        );
-        if (!parsed) {
-          return;
-        }
-        for (const handler of this.previewHandlers) {
-          handler(parsed);
-        }
-        return;
-      }
-      if (typeof event.data !== "string") {
-        return;
-      }
-      if (this.tryAbsorbPreviewSequenceMetadata(event.data)) {
-        return;
-      }
+      if (typeof event.data !== "string") return;
       const message = parseGenerationDeliveryMessage(event.data);
-      if (!message) {
-        return;
-      }
+      if (!message) return;
       if (message.type === "handshake") {
         const instanceId = message.data.instance_id ?? message.data.instanceId;
         if (typeof instanceId === "string") {
-          // Reconnects must identify this live backend, not the process that
-          // was current when the socket was constructed.
           this.previousInstanceId = instanceId;
         }
       }
-      for (const handler of this.messageHandlers) {
-        handler(message);
-      }
+      for (const handler of this.messageHandlers) handler(message);
     };
     this.ws.onclose = () => {
       this.ws = null;
       this.notifyConnectionChange("disconnected");
       if (this.shouldReconnect) {
-        if (this.reconnectTimer) {
-          clearTimeout(this.reconnectTimer);
-        }
+        if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
         this.reconnectTimer = setTimeout(() => this.connect(), 3000);
       }
     };
@@ -140,27 +98,14 @@ export class GenerationDeliveryWebSocket {
   }
 
   acknowledgeDelivery(deliveryId: string): void {
-    if (!this.isConnected) {
-      return;
-    }
-    this.ws?.send(
-      JSON.stringify({
-        type: "ack",
-        delivery_id: deliveryId,
-      }),
-    );
+    if (!this.isConnected) return;
+    this.ws?.send(JSON.stringify({ type: "ack", delivery_id: deliveryId }));
   }
 
   rejectDelivery(deliveryId: string, error: string): void {
-    if (!this.isConnected) {
-      return;
-    }
+    if (!this.isConnected) return;
     this.ws?.send(
-      JSON.stringify({
-        type: "nack",
-        delivery_id: deliveryId,
-        error,
-      }),
+      JSON.stringify({ type: "nack", delivery_id: deliveryId, error }),
     );
   }
 
@@ -168,13 +113,6 @@ export class GenerationDeliveryWebSocket {
     this.messageHandlers.add(handler);
     return () => {
       this.messageHandlers.delete(handler);
-    };
-  }
-
-  onPreview(handler: GenerationDeliveryPreviewHandler): () => void {
-    this.previewHandlers.add(handler);
-    return () => {
-      this.previewHandlers.delete(handler);
     };
   }
 
@@ -190,61 +128,6 @@ export class GenerationDeliveryWebSocket {
   private notifyConnectionChange(
     state: GenerationDeliveryConnectionState,
   ): void {
-    for (const handler of this.connectionChangeHandlers) {
-      handler(state);
-    }
-  }
-
-  private tryAbsorbPreviewSequenceMetadata(data: string): boolean {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(data);
-    } catch {
-      return false;
-    }
-    if (
-      !parsed ||
-      typeof parsed !== "object" ||
-      (parsed as { type?: unknown }).type !== "VHS_latentpreview"
-    ) {
-      return false;
-    }
-    const payload = (parsed as { data?: unknown }).data;
-    if (!payload || typeof payload !== "object") {
-      return true;
-    }
-    const { id, rate, length } = payload as {
-      id?: unknown;
-      rate?: unknown;
-      length?: unknown;
-    };
-    if (
-      typeof id !== "string" ||
-      typeof rate !== "number" ||
-      typeof length !== "number"
-    ) {
-      return true;
-    }
-    this.previewSequenceMetadataByNodeId.set(id, {
-      frameRate: rate,
-      nodeId: id,
-      totalFrames: length,
-    });
-    return true;
-  }
-
-  private findPreviewSequenceMetadata(
-    nodeId: string,
-  ): PreviewSequenceMetadata | null {
-    const exactMatch = this.previewSequenceMetadataByNodeId.get(nodeId);
-    if (exactMatch) {
-      return exactMatch;
-    }
-    for (const [knownNodeId, metadata] of this.previewSequenceMetadataByNodeId) {
-      if (knownNodeId.startsWith(nodeId) || nodeId.startsWith(knownNodeId)) {
-        return metadata;
-      }
-    }
-    return null;
+    for (const handler of this.connectionChangeHandlers) handler(state);
   }
 }

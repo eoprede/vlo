@@ -384,7 +384,7 @@ function RadianceGenerationPanelView({
     >
       <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <Typography variant="subtitle1">Radiance generation</Typography>
-        {onExit ? <Button size="small" onClick={onExit}>Back to ComfyUI</Button> : null}
+        {onExit ? <Button size="small" onClick={onExit}>Back</Button> : null}
       </Box>
       <FormControl fullWidth size="small">
         <InputLabel id="radiance-model-label">Model</InputLabel>

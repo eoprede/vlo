@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GeneratedCreationMetadata } from "../../../../../types/Asset";
-import { canRegenerateFromAssetMetadata } from "../../../utils/metadataReplay";
 import type { FrontendPostprocessContext } from "../../types";
 import { importAssets } from "../importAssets";
 
@@ -118,10 +117,9 @@ describe("importAssets generation provenance", () => {
     expect(imported).not.toHaveProperty("comfyuiPrompt");
     expect(imported).not.toHaveProperty("comfyuiWorkflow");
     expect(imported.workflowName).toBe("");
-    expect(canRegenerateFromAssetMetadata(imported)).toBe(false);
   });
 
-  it("retains legacy ComfyUI metadata and regeneration behavior", async () => {
+  it("retains legacy metadata without a replay path", async () => {
     const file = new File(["image"], "legacy.png", { type: "image/png" });
     const metadata: GeneratedCreationMetadata = {
       source: "generated",
@@ -135,6 +133,5 @@ describe("importAssets generation provenance", () => {
     await importAssets.execute(ctx);
 
     expect(mocks.addLocalAsset).toHaveBeenCalledWith(file, metadata);
-    expect(canRegenerateFromAssetMetadata(metadata)).toBe(true);
   });
 });

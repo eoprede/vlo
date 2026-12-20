@@ -5,8 +5,6 @@ import {
   getRuntimeCapabilityProbe,
   getRuntimeSettings,
   getRuntimeStatus,
-  launchComfyui,
-  prepareComfyuiEnvironment,
   startRuntimeCapabilityProbe,
   updateRuntimeSettings,
 } from "../runtimeApi";
@@ -19,7 +17,6 @@ describe("getRuntimeStatus", () => {
   it("fetches and returns the runtime status with an abort signal", async () => {
     const status = {
       backend: { status: "ready", mode: "development" },
-      comfyui: { status: "ready" },
       sam2: { status: "ready" },
     };
     const response = createMockResponse({ json: status });
@@ -36,7 +33,7 @@ describe("getRuntimeStatus", () => {
 
   it("fetches runtime settings with an abort signal", async () => {
     const settings = {
-      settings: { workflowMode: "default", comfyuiUrl: "http://x" },
+      settings: { workflowMode: "default" },
       hardware: { vram: { totalMb: null } },
       recommendations: { shouldPromptForHighVram: false },
     };
@@ -54,7 +51,7 @@ describe("getRuntimeStatus", () => {
 
   it("patches runtime settings", async () => {
     const payload = {
-      settings: { workflowMode: "high_vram", comfyuiUrl: "http://x" },
+      settings: { workflowMode: "high_vram" },
       hardware: { vram: { totalMb: 49152 } },
       recommendations: { shouldPromptForHighVram: false },
     };
@@ -70,40 +67,6 @@ describe("getRuntimeStatus", () => {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ workflowMode: "high_vram" }),
-    });
-  });
-
-  it("launches ComfyUI with an explicit Python choice", async () => {
-    const result = { started: true, alreadyRunning: false, pid: 4321 };
-    const fetchMock = stubFetch(createMockResponse({ json: result }));
-
-    await expect(
-      launchComfyui({ pythonPath: "/opt/comfy-venv/bin/python" }),
-    ).resolves.toEqual(result);
-    expect(fetchMock).toHaveBeenCalledWith("/app/comfyui/launch", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        pythonPath: "/opt/comfy-venv/bin/python",
-      }),
-    });
-  });
-
-  it("starts explicit managed-environment setup", async () => {
-    const status = {
-      phase: "creating_environment",
-      running: true,
-      targetPath: "/opt/ComfyUI",
-      message: "Creating environment",
-      error: null,
-    };
-    const fetchMock = stubFetch(createMockResponse({ json: status }));
-
-    await expect(prepareComfyuiEnvironment()).resolves.toEqual(status);
-    expect(fetchMock).toHaveBeenCalledWith("/app/comfyui/environment", {
-      method: "POST",
-      headers: undefined,
-      body: undefined,
     });
   });
 

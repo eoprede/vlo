@@ -151,7 +151,6 @@ export interface HostMenuSubjectMap {
      */
     readonly app: {
       readonly workflowMode: string;
-      readonly comfyuiConfigured: boolean;
     };
   };
   readonly "projects.item.context": {
@@ -391,8 +390,7 @@ function validateAppSettingsSubject(subject: unknown): boolean {
   const app = subject.app;
   return (
     isRecord(app) &&
-    typeof app.workflowMode === "string" &&
-    typeof app.comfyuiConfigured === "boolean"
+    typeof app.workflowMode === "string"
   );
 }
 
@@ -538,7 +536,6 @@ const HOST_MENU_SUBJECT_SCHEMAS = {
     slot: "'app.settings'",
     app: {
       workflowMode: "'default' | 'high_vram'",
-      comfyuiConfigured: "boolean",
     },
   },
   "projects.item.context": {

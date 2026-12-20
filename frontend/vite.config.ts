@@ -94,29 +94,17 @@ export default defineConfig(({ mode }) => {
         }
       : undefined;
 
-  // Backend now owns all ComfyUI UI/API/WS passthrough routes.
+  // Only VLO's backend routes are proxied; Radiance is called by the backend.
   const proxiedBackendPaths = [
     "/app",
     "/downloads",
     "/sam2",
     "/sam-audio",
     "/beats",
-    "/comfyui-frame",
-    "/comfy",
-    "/scripts",
-    "/extensions",
-    "/api",
-    "/prompt",
-    "/queue",
     "/radiance",
-    "/view",
-    "/upload",
-    "/object_info",
-    "/embeddings",
-    "/system_stats",
-    "/history",
-    "/internal",
-    "/ws",
+    "/extensions",
+    "/projects",
+    "/static",
   ];
 
   const proxy = Object.fromEntries(

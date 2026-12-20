@@ -1,39 +1,19 @@
 export type BackendRuntimeStatus = "ok";
-export type ComfyUiRuntimeStatus =
-  | "connected"
-  | "disconnected"
-  | "invalid_config";
 /** @deprecated Use {@link RuntimeCapability} and its `canAttempt` field. */
 export type Sam2RuntimeStatus = "available" | "unavailable";
 /** @deprecated Use {@link RuntimeCapability} and its `canAttempt` field. */
 export type SamAudioRuntimeStatus = "available" | "unavailable";
 export type WorkflowMode = "default" | "high_vram";
 export type HighVramPromptStatus = "accepted" | "declined";
-export type ComfyuiInstallDirPromptStatus = "accepted" | "declined";
-
-export interface ComfyuiInstallVerification {
-  requestedPath: string;
-  installPath: string | null;
-  valid: boolean;
-  mainPyPresent: boolean;
-  sourceMarkers: string[];
-  layoutMarkers: string[];
-  warnings: string[];
-}
-
 export interface RuntimeSettings {
   workflowMode: WorkflowMode;
-  comfyuiUrl: string;
-  comfyuiInstallDir: string | null;
-  comfyuiInstallVerification: ComfyuiInstallVerification | null;
   highVramPromptStatus: HighVramPromptStatus | null;
-  comfyuiInstallDirPromptStatus: ComfyuiInstallDirPromptStatus | null;
 }
 
 export interface RuntimeHardware {
   vram: {
     totalMb: number | null;
-    source: "comfyui" | "nvidia_smi" | null;
+    source: "nvidia_smi" | null;
     meetsHighVramThreshold: boolean;
   };
   highVramThresholdMb: number;
@@ -41,7 +21,6 @@ export interface RuntimeHardware {
 
 export interface RuntimeRecommendations {
   shouldPromptForHighVram: boolean;
-  shouldPromptForComfyuiInstallDir: boolean;
 }
 
 export interface RuntimeSettingsPayload {
@@ -52,11 +31,7 @@ export interface RuntimeSettingsPayload {
 
 export interface RuntimeSettingsPatch {
   workflowMode?: WorkflowMode;
-  comfyuiUrl?: string;
-  comfyuiInstallDir?: string | null;
-  allowUnverifiedComfyuiInstallDir?: boolean;
   highVramPromptStatus?: HighVramPromptStatus;
-  comfyuiInstallDirPromptStatus?: ComfyuiInstallDirPromptStatus;
 }
 
 /**
@@ -73,50 +48,11 @@ export interface LegacyCapabilityStatus {
   verifiedThrough?: CapabilityVerificationStage | null;
 }
 
-/**
- * The ComfyUI process vlo itself launched, as the backend last saw it. Its
- * output goes to a log file rather than a console, so an early exit is only
- * visible through this.
- */
-export interface ComfyUiLaunchStatus {
-  state: "idle" | "running" | "exited";
-  pid: number | null;
-  exitCode: number | null;
-  logPath: string | null;
-  logTail: string[];
-}
-
-/**
- * Whether the configured ComfyUI install carries a ComfyUI-vlo new enough for
- * vlo's shipped workflows. Read from the pack's pyproject.toml on disk, so it is
- * `not_checked` when vlo has no local install directory. Mirrors
- * backend/services/comfyui/node_pack_versions.py.
- */
-export interface ComfyUiNodePackReport {
-  status: "ok" | "outdated" | "unreadable" | "missing" | "not_checked";
-  packId: string;
-  requiredVersion: string;
-  installedVersion: string | null;
-  path: string | null;
-  /** Null when the pack is updated from ComfyUI-Manager instead. */
-  updateCommand: string | null;
-  /** vlo cloned this pack, so it can update it from the app. */
-  managed: boolean;
-}
-
 export interface RuntimeStatus {
   backend: {
     status: BackendRuntimeStatus;
     mode: "development" | "production";
     frontendBuildPresent: boolean;
-  };
-  comfyui: {
-    status: ComfyUiRuntimeStatus;
-    url: string;
-    error: string | null;
-    modelDownloadsEnabled?: boolean;
-    launch?: ComfyUiLaunchStatus;
-    vloNodePack?: ComfyUiNodePackReport;
   };
   settings?: RuntimeSettings;
   hardware?: RuntimeHardware;
@@ -437,7 +373,6 @@ export const RUNTIME_CAPABILITY_IDS = {
   sam2: "sam2",
   samAudio: "sam-audio",
   beatThis: "beat-this",
-  comfyui: "comfyui",
 } as const;
 
 export type RuntimeCapabilityId =
