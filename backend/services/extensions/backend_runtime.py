@@ -504,6 +504,105 @@ def _materialize_route_list(
     return materialized_routes, low_priority_routes
 
 
+class _LiveRouterView(APIRouter):
+    def __init__(
+        self,
+        source: APIRouter,
+        marker: BaseRoute,
+        replacement: BaseRoute | None,
+        *,
+        before: bool,
+    ) -> None:
+        self._source = source
+        self._marker = marker
+        self._replacement = replacement
+        self._before = before
+
+    @property
+    def routes(self) -> list[BaseRoute]:
+        if self._before:
+            routes = []
+            for route in self._source.routes:
+                if route is self._marker:
+                    if self._replacement is not None:
+                        routes.append(self._replacement)
+                    break
+                routes.append(route)
+            return routes
+
+        routes = []
+        seen_marker = False
+        for route in self._source.routes:
+            if route is self._marker:
+                seen_marker = True
+                if self._replacement is not None:
+                    routes.append(self._replacement)
+                else:
+                    routes.append(route)
+                continue
+            if seen_marker:
+                routes.append(route)
+        return routes
+
+    @property
+    def _low_priority_routes(self) -> list[BaseRoute]:
+        if self._before:
+            return []
+        return self._source._low_priority_routes
+
+    def _get_routes_version(self, seen: set[int] | None = None) -> int:
+        return self._source._get_routes_version(seen)
+
+    def _mark_routes_changed(self) -> None:
+        self._source._mark_routes_changed()
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._source, name)
+
+
+def _split_included_fallback(
+    route: _IncludedRouter,
+) -> tuple[_IncludedRouter, _IncludedRouter] | None:
+    original_router = route.original_router
+
+    def make_pair(
+        before: _LiveRouterView, after: _LiveRouterView
+    ) -> tuple[_IncludedRouter, _IncludedRouter]:
+        return (
+            _IncludedRouter(
+                original_router=before, include_context=route.include_context
+            ),
+            _IncludedRouter(
+                original_router=after, include_context=route.include_context
+            ),
+        )
+
+    # Both views read the source router on every routing/version check, so
+    # later host route additions remain live on the appropriate side.
+    for original_route in original_router.routes:
+        if getattr(original_route, "path", None) == "/{full_path:path}":
+            before = _LiveRouterView(
+                original_router, original_route, None, before=True
+            )
+            after = _LiveRouterView(
+                original_router, original_route, original_route, before=False
+            )
+            return make_pair(before, after)
+
+        if isinstance(original_route, _IncludedRouter):
+            split = _split_included_fallback(original_route)
+            if split is not None:
+                before_child, after_child = split
+                before = _LiveRouterView(
+                    original_router, original_route, before_child, before=True
+                )
+                after = _LiveRouterView(
+                    original_router, original_route, after_child, before=False
+                )
+                return make_pair(before, after)
+    return None
+
+
 def _include_router_before_frontend_fallback(
     app: FastAPI,
     router: APIRouter,
@@ -512,9 +611,6 @@ def _include_router_before_frontend_fallback(
     previous_route_count = len(app.router.routes)
     try:
         app.include_router(router, prefix=prefix)
-        host_routes, host_low_priority_routes = _materialize_route_list(
-            app.router.routes[:previous_route_count]
-        )
         extension_routes, extension_low_priority_routes = _materialize_route_list(
             app.router.routes[previous_route_count:]
         )
@@ -522,14 +618,12 @@ def _include_router_before_frontend_fallback(
         del app.router.routes[previous_route_count:]
         raise
 
-    # Normalize host inclusions too, so a fallback inside a group has an exact
-    # route index instead of making the whole group precede the extension.
-    app.router.routes[:] = host_routes
-    app.router._low_priority_routes.extend(host_low_priority_routes)
-    app.router._low_priority_routes.extend(extension_low_priority_routes)
     if not extension_routes and not extension_low_priority_routes:
+        del app.router.routes[previous_route_count:]
         return
 
+    del app.router.routes[previous_route_count:]
+    app.router._low_priority_routes.extend(extension_low_priority_routes)
     fallback_index = next(
         (
             index
@@ -541,6 +635,19 @@ def _include_router_before_frontend_fallback(
         ),
         len(app.router.routes),
     )
+    if fallback_index < len(app.router.routes):
+        fallback_route = app.router.routes[fallback_index]
+        if isinstance(fallback_route, _IncludedRouter):
+            split = _split_included_fallback(fallback_route)
+            if split is not None:
+                before, after = split
+                app.router.routes[fallback_index : fallback_index + 1] = [
+                    before,
+                    *extension_routes,
+                    after,
+                ]
+                return
+
     app.router.routes[fallback_index:fallback_index] = extension_routes
 
 
