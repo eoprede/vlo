@@ -112,7 +112,9 @@ def test_the_displayed_command_is_the_argv_and_nothing_else(with_uv: None) -> No
     assert plan is not None
     # What the user agrees to is rendered from the vector that will run, so a
     # confirmation cannot show one command and execute another.
-    assert plan.display.split() == list(plan.argv)
+    assert plan.display == " ".join(
+        profiles._shell_quote(argument) for argument in plan.argv
+    )
     assert plan.to_json()["command"] == plan.display
     assert plan.to_json()["profileId"] == SAM_AUDIO_PROFILE_ID
 
@@ -398,7 +400,7 @@ def test_a_shell_metacharacter_in_a_target_stays_one_argument(
     # No shell runs the vector, so the semicolon is part of a (nonsense)
     # package name and never a second command.
     assert plan.argv[-1] == "pkg; rm -rf ~"
-    assert "'pkg; rm -rf ~'" in plan.display
+    assert profiles._shell_quote("pkg; rm -rf ~") in plan.display
 
 
 # --------------------------------------------------------------------------

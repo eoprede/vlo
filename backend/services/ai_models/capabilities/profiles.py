@@ -451,7 +451,7 @@ def command_shell() -> str:
 
 
 #: Arguments Command Prompt passes through unquoted.
-_CMD_SAFE = re.compile(r"[\w.:\\/-]+")
+_CMD_SAFE = re.compile(r"[\w.:\\/=/-]+")
 
 
 def _shell_quote(argument: str) -> str:
