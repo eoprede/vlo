@@ -34,6 +34,7 @@ import type {
   RadianceReferenceInput,
 } from "../radiance/types";
 import { filterReferencesForOperation } from "../radiance/capabilities";
+import { importRadianceJobOutputs } from "../utils/radianceOutputImport";
 
 const RADIANCE_ACTIVE_JOBS_STORAGE_PREFIX = "vlo.radiance.activeJobs.";
 
@@ -504,6 +505,7 @@ export function useRadianceGeneration(
   const [queue, setQueue] = useState<RadianceQueueStatus>(emptyQueue);
   const [jobs, setJobs] = useState<RadianceGenerationJob[]>(() => readStoredJobs(projectId));
   const jobsRef = useRef(jobs);
+  const importedJobsRef = useRef(new Set<string>());
   const [backendInstanceId, setBackendInstanceId] = useState<string | null>(() =>
     readStorage(RADIANCE_BACKEND_INSTANCE_STORAGE_KEY),
   );
@@ -587,6 +589,23 @@ export function useRadianceGeneration(
       setError(event.error);
     }
   }, [commitJobs, operation, projectId, updateBackendInstance]);
+
+  useEffect(() => {
+    let active = true;
+    for (const job of jobs) {
+      if (job.status !== "succeeded" && job.status !== "completed") continue;
+      if (job.outputs.length === 0) continue;
+      const importKey = `${projectId ?? ""}:${job.generationId}`;
+      if (importedJobsRef.current.has(importKey)) continue;
+      importedJobsRef.current.add(importKey);
+      void importRadianceJobOutputs(job).catch((cause: unknown) => {
+        if (active) setError(errorMessage(cause));
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [jobs, projectId]);
 
   const changeOperation = useCallback((nextOperation: RadianceOperation) => {
     if (nextOperation === operation) return;

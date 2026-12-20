@@ -23,7 +23,6 @@ from services.gen_pipeline.processors.resolve_pipeline_controls import (
 from services.gen_pipeline.processors.resolve_derived_widgets import (
     resolve_derived_widgets_processor,
 )
-from services.gen_pipeline.processors.submit_prompt import create_submit_prompt_processor
 from services.gen_pipeline.processors.upload_media import create_upload_media_processor
 from services.gen_pipeline.processors.validate_inputs import validate_inputs_processor
 from services.gen_pipeline.processors.validate_widgets import validate_widgets_processor
@@ -125,13 +124,13 @@ def build_backend_dispatch_processors(
 ) -> list[Processor]:
     """Build the backend dispatch phase.
 
-    Dispatch is modeled separately from backend preprocessing so the
-    end-to-end generation flow has an explicit boundary at the ComfyUI
-    submission step.
+    Dispatch is modeled separately from backend preprocessing. The legacy
+    ComfyUI submit processor is retired; provider-neutral generation routes
+    own submission and delivery.
     """
-    return [
-        create_submit_prompt_processor(prompt_id_factory),
-    ]
+    # Radiance dispatch lives behind the provider-neutral generation routes;
+    # the legacy ComfyUI submit processor is intentionally not registered.
+    return []
 
 
 __all__ = [

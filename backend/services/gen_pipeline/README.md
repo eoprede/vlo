@@ -277,11 +277,9 @@ have been mutated by `before_upload` stages (e.g. cropped by `mask_crop`).
 
 ## Dispatch
 
-Implemented by `create_submit_prompt_processor` in
-[processors/submit_prompt.py](processors/submit_prompt.py). Submits the
-prepared workflow to ComfyUI and stores the raw HTTP response on the
-context. This is modeled as a distinct phase so preprocess and dispatch
-have an explicit boundary.
+Retired. `build_backend_dispatch_processors` returns no processors. Radiance
+submission and normalized delivery are owned by the provider-neutral generation
+routes, so this legacy pipeline has no ComfyUI dispatch dependency.
 
 ---
 

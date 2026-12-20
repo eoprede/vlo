@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 from config import SAM2_SEARCH_PATHS, SAM_AUDIO_SEARCH_PATHS
 from services.download_service import DownloadFileSpec
+from services.runtime_settings import get_comfyui_install_dir, get_comfyui_url
 from services.sam2.sam2_discovery import discover_sam2_models
 from services.sam_audio.sam_audio_discovery import discover_sam_audio_models
 from services.workflow_bundles import find_workflow
@@ -103,16 +104,6 @@ SAM_AUDIO_MODELS: dict[str, dict] = {
         ],
     },
 }
-
-
-def get_comfyui_url() -> str:
-    """Legacy workflow-download endpoint configuration, not a generation client."""
-    return "http://127.0.0.1:8188"
-
-
-def get_comfyui_install_dir() -> Path | None:
-    """Legacy workflow-download destination; Radiance generation does not use it."""
-    return None
 
 
 def is_comfyui_local() -> bool:

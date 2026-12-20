@@ -143,6 +143,38 @@ def get_model_work_lease_width() -> int:
     return get_runtime_settings()["model_work_lease_width"]
 
 
+def _normalize_install_dir(value: Any) -> str | None:
+    if value is None or not isinstance(value, str):
+        return None
+    normalized = value.strip()
+    if not normalized:
+        return None
+    return str(Path(normalized).expanduser())
+
+
+def get_comfyui_url() -> str:
+    """Legacy workflow-download endpoint configuration."""
+    raw = _read_raw_settings().get("comfyui_url")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return (
+        os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188").strip()
+        or "http://127.0.0.1:8188"
+    )
+
+
+def get_comfyui_install_dir() -> Path | None:
+    """Legacy workflow-download destination, never used by Radiance generation."""
+    raw = _read_raw_settings()
+    value = (
+        raw.get("comfyui_install_dir")
+        if "comfyui_install_dir" in raw
+        else os.environ.get("COMFYUI_INSTALL_DIR")
+    )
+    normalized = _normalize_install_dir(value)
+    return Path(normalized) if normalized is not None else None
+
+
 def should_prompt_for_high_vram(total_vram_mb: int | None) -> bool:
     settings = get_runtime_settings()
     return (

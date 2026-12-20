@@ -8,6 +8,7 @@ import type {
   RadianceParameterDefinition,
 } from "../../radiance/types";
 import { RadianceGenerationPanel } from "../RadianceGenerationPanel";
+import { generationPanelSectionRegistry } from "../../services/GenerationPanelSectionRegistry";
 
 const manifest: RadianceCapabilityManifest = {
   model: "model-a",
@@ -365,5 +366,21 @@ describe("RadianceGenerationPanel", () => {
     expect(container.querySelector('[data-media-kind="keyframe"]')).not.toBeNull();
     expect(container.querySelector('[data-media-kind="song_guide"]')).toBeNull();
     expect(container.querySelector('[data-media-kind="mask"]')).toBeNull();
+  });
+
+  it("mounts registered extension hosts", () => {
+    const renderHost = vi.fn(() => <div>Extension host</div>);
+    const registration = generationPanelSectionRegistry.register({
+      providerId: "example.host",
+      contributionId: "host-section",
+      render: renderHost,
+    });
+    try {
+      render(<RadianceGenerationPanel controller={makeController()} />);
+      expect(screen.getByText("Extension host")).toBeInTheDocument();
+      expect(renderHost).toHaveBeenCalled();
+    } finally {
+      registration.dispose();
+    }
   });
 });

@@ -3,18 +3,20 @@ import { Alert, Box } from "@mui/material";
 import type { Asset } from "../../../types/Asset";
 import { resolveAssetType } from "../../../shared/utils/assetTypeDetection";
 import { useAssetStore } from "../../userAssets";
-import { useGenerationStore } from "../useGenerationStore";
-import { resolveWidgetInputs } from "../services/workflowRules";
+import { generationSessionService } from "../services/GenerationSessionService";
 import { buildWorkflowInputLookup, getWorkflowInputId } from "../utils/workflowInputs";
 import type { GenerationInputsDraftHandle } from "../draft/useGenerationInputsDraft";
 import { widgetKey } from "../draft/generationInputsDraft";
 import type {
+  GenerationEditableWidgetSnapshot,
   GenerationInputSnapshot,
   GenerationMediaItemSnapshot,
 } from "../services/generationSessionTypes";
 import type {
   GenerationMediaInputValue,
+  RawWorkflowWidgetInput,
   WorkflowInput,
+  WorkflowInputItemOption,
 } from "../types";
 import type { AssetDropSlotDisabledActions } from "../../panelUI";
 import { buildRepeatableInputSlotId } from "../utils/workflowInputs";
@@ -164,6 +166,57 @@ function stageableAsset(
   return resolveAssetType(asset) !== "video";
 }
 
+function workflowInputFromSnapshot(
+  snapshot: GenerationInputSnapshot,
+): WorkflowInput {
+  return {
+    id: snapshot.id,
+    nodeId: snapshot.nodeId,
+    classType: "",
+    inputType: snapshot.inputType,
+    param: snapshot.param,
+    label: snapshot.label,
+    description: snapshot.description,
+    currentValue: snapshot.value ?? null,
+    origin: "inferred",
+    ...(snapshot.repeatable
+      ? {
+          presentation: {
+            repeatable: {
+              max: snapshot.repeatable.max,
+              itemOptions: [...snapshot.repeatable.optionIds] as WorkflowInputItemOption[],
+            },
+          },
+        }
+      : {}),
+  };
+}
+
+function widgetInputFromSnapshot(
+  snapshot: GenerationEditableWidgetSnapshot,
+): RawWorkflowWidgetInput {
+  return {
+    kind: "raw",
+    nodeId: snapshot.target.nodeId,
+    param: snapshot.target.widget,
+    config: {
+      label: snapshot.target.widget,
+      sectionId: "draft",
+      nodeTitle: snapshot.target.nodeId,
+      groupId: snapshot.target.nodeId,
+      groupTitle: snapshot.target.nodeId,
+      controlAfterGenerate: false,
+      valueType: snapshot.valueType,
+      options: snapshot.options ? [...snapshot.options] : undefined,
+      min: snapshot.min ?? undefined,
+      max: snapshot.max ?? undefined,
+      trueValue: snapshot.trueValue,
+      falseValue: snapshot.falseValue,
+    },
+    currentValue: snapshot.value,
+  };
+}
+
 export function GenerationInputsDraftFields({
   controller,
   surfaceId,
@@ -172,41 +225,16 @@ export function GenerationInputsDraftFields({
   const surface = surfaceId ?? fallbackSurfaceId;
   const { inputs, stage: apply } = controller;
   const assets = useAssetStore((state) => state.assets);
-  /**
-   * The panel's *own* input definitions, not ones rebuilt from the snapshot.
-   *
-   * The snapshot is the detached, extension-facing projection: it carries no
-   * grouping, no per-item option ids, and no asset beyond an id. Synthesising
-   * a `WorkflowInput` from it means silently dropping whatever the fields read
-   * that the projection does not publish — which is how the staged editor lost
-   * previews, the audio switch, and the shared "Frames" heading at once. The
-   * definitions come from the store; only the *values* come from the draft.
-   */
-  const workflowInputs = useGenerationStore((state) => state.workflowInputs);
-  /**
-   * The panel's widget definitions, through the panel's own resolver.
-   *
-   * `useGenerationPanel` builds these in a hook rather than the store, so they
-   * are re-derived here from the same store values with the same function —
-   * not reimplemented. Only the rules path: manual-mode graphs and
-   * autodiscovered LoRA loaders are not resolved here, and a widget this does
-   * not find is simply not offered rather than rendered from a guess.
-   */
-  const syncedWorkflow = useGenerationStore((state) => state.syncedWorkflow);
-  const syncedGraphData = useGenerationStore((state) => state.syncedGraphData);
-  const activeWorkflowRules = useGenerationStore(
-    (state) => state.activeWorkflowRules,
+  // The draft owns the same snapshots as the mounted session. Convert them
+  // at the renderer boundary instead of requiring a second legacy store.
+  const workflowInputs = useMemo(
+    () => inputs.map(workflowInputFromSnapshot),
+    [inputs],
   );
-  const rawObjectInfo = useGenerationStore((state) => state.rawObjectInfo);
+  const session = generationSessionService.getSnapshot();
   const widgetInputs = useMemo(
-    () =>
-      syncedWorkflow && activeWorkflowRules
-        ? resolveWidgetInputs(syncedWorkflow, activeWorkflowRules, {
-            graphData: syncedGraphData,
-            objectInfo: rawObjectInfo,
-          })
-        : [],
-    [syncedWorkflow, activeWorkflowRules, syncedGraphData, rawObjectInfo],
+    () => (session?.editableWidgets ?? []).map(widgetInputFromSnapshot),
+    [session],
   );
   const definitions = useMemo(
     () => buildWorkflowInputLookup(workflowInputs),

@@ -130,6 +130,16 @@ describe("staged editor drag identity", () => {
     view.unmount();
   });
 
+  it("renders draft fields from the mounted session without store definitions", () => {
+    mounted = mountGenerationSession({ inputs: [SESSION_INPUT] });
+    useGenerationStore.setState({ workflowInputs: [] });
+    const view = render(<StagedEditor />);
+
+    expect(screen.getByTestId("generation-inputs-draft")).toBeTruthy();
+    expect(screen.getByText("Start frame")).toBeInTheDocument();
+    view.unmount();
+  });
+
   it("mounts both surfaces over the same input during a takeover", () => {
     mountPanelAndSession();
     const view = render(<Editors takeoverOpen={true} />);

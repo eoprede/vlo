@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   getJobs: vi.fn(),
   cancel: vi.fn(),
   uploadAsset: vi.fn(),
+  fetchOutput: vi.fn(),
+  addLocalAsset: vi.fn(),
 }));
 
 vi.mock("../../services/radianceBackendApi", async (importOriginal) => {
@@ -29,6 +31,7 @@ vi.mock("../../services/radianceBackendApi", async (importOriginal) => {
     getRadianceJobs: mocks.getJobs,
     cancelRadianceGeneration: mocks.cancel,
     uploadRadianceAsset: mocks.uploadAsset,
+    fetchRadianceOutputAsFile: mocks.fetchOutput,
   };
 });
 
@@ -54,6 +57,7 @@ vi.mock("../../../userAssets", () => ({
       selector({ assets: [] }),
     { getState: () => ({ assets: [] }) },
   ),
+  addLocalAsset: mocks.addLocalAsset,
 }));
 
 function manifest(model: string): RadianceCapabilityManifest {
@@ -178,6 +182,10 @@ beforeEach(() => {
     queue: emptyQueue(),
     instance_id: "instance-1",
   });
+  mocks.fetchOutput.mockImplementation(async (output: { filename: string; mime_type?: string }) =>
+    new File(["output"], output.filename, { type: output.mime_type ?? "image/png" }),
+  );
+  mocks.addLocalAsset.mockResolvedValue({ id: "imported-asset" });
   mocks.cancel.mockImplementation(async (generationId: string) => ({
     generation_id: generationId,
     status: "cancelled",
@@ -544,6 +552,47 @@ describe("useRadianceGeneration", () => {
         (candidate) => candidate.generationId === "generation-manifest",
       );
       expect(job?.manifest).toEqual(radianceManifest);
+    });
+  });
+
+  it("imports completed outputs with Radiance provenance", async () => {
+    const socket = makeSocket();
+    renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    const radianceManifest = {
+      generation_id: "generation-import",
+      provider: "radiance",
+      model: "model-a",
+      submitted_parameters: { seed: 0 },
+    };
+
+    act(() =>
+      socket.emit({
+        type: "radiance_event",
+        data: {
+          generation_id: "generation-import",
+          status: "succeeded",
+          data: {
+            manifest: radianceManifest,
+            outputs: [
+              {
+                filename: "result.png",
+                url: "/radiance/outputs/generation-import/result.png",
+                mime_type: "image/png",
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+    await waitFor(() => expect(mocks.addLocalAsset).toHaveBeenCalled());
+    expect(mocks.fetchOutput).toHaveBeenCalled();
+    expect(mocks.addLocalAsset.mock.calls[0]?.[1]).toMatchObject({
+      radianceManifest: {
+        generation_id: "generation-import",
+        output_filename: "result.png",
+        media_metadata: { filename: "result.png", mime_type: "image/png" },
+      },
     });
   });
 

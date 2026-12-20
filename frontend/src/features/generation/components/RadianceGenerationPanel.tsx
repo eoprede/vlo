@@ -31,6 +31,7 @@ import type {
   RadianceParameterDefinition,
 } from "../radiance/types";
 import { ReferenceAssetPicker } from "./ReferenceAssetPicker";
+import { GenerationExtensionHosts } from "./GenerationExtensionHosts";
 
 export interface RadianceGenerationPanelProps {
   controller?: RadianceGenerationController;
@@ -521,6 +522,7 @@ function RadianceGenerationPanelView({
         </Box>
       ) : null}
       <GenerationJobList jobs={controller.jobs} onCancel={(generationId) => void controller.cancel(generationId)} />
+      <GenerationExtensionHosts />
     </Box>
   );
 }

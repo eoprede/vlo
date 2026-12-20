@@ -98,6 +98,10 @@ export class GenerationPanelSectionRegistry {
     return this.providers.get(providerKey(providerId, contributionId)) ?? null;
   }
 
+  list(): ReadonlyArray<Readonly<GenerationPanelSectionProviderDefinition>> {
+    return [...this.providers.values()];
+  }
+
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
