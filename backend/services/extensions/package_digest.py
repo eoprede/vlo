@@ -58,13 +58,15 @@ def is_package_digest(value: str) -> bool:
 
 
 def _snapshot_file(relative_path: str, file_stat: os.stat_result) -> PackageFileSnapshot:
+    # Windows can update ctime for metadata-only operations such as opening a
+    # file or changing its timestamps, so it is not package content identity.
     return PackageFileSnapshot(
         relative_path=relative_path,
         device=file_stat.st_dev,
         inode=file_stat.st_ino,
         size=file_stat.st_size,
         modified_ns=file_stat.st_mtime_ns,
-        changed_ns=file_stat.st_ctime_ns,
+        changed_ns=0 if os.name == "nt" else file_stat.st_ctime_ns,
     )
 
 
