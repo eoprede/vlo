@@ -247,6 +247,7 @@ async def test_qwen_image_editing_preserves_ordered_multipart_images() -> None:
     recorded: list[httpx.Request] = []
 
     async def record(request: httpx.Request) -> None:
+        await request.aread()
         recorded.append(request)
 
     try:

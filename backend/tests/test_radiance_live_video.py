@@ -217,7 +217,7 @@ async def test_ordered_video_references_and_cancellation() -> None:
         parameters={
             "seconds": 6,
             "size": "768x448",
-            "num_inference_steps": 1,
+            "num_inference_steps": 2,
         },
         references=references,
         resolved_media=media,
@@ -225,6 +225,7 @@ async def test_ordered_video_references_and_cancellation() -> None:
     recorded: list[httpx.Request] = []
 
     async def record(request: httpx.Request) -> None:
+        await request.aread()
         recorded.append(request)
 
     job: RadianceVideoJob | None = None
@@ -280,7 +281,7 @@ async def test_video_progress_completion_and_download() -> None:
         parameters={
             "seconds": 6,
             "size": "768x448",
-            "num_inference_steps": 8,
+            "num_inference_steps": 2,
         },
         references=(reference_asset,),
         resolved_media=(
