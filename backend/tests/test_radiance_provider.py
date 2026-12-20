@@ -367,6 +367,48 @@ def test_explicit_backend_asset_upload_is_resolvable(
     assert resolved[0].media_type == "image/png"
 
 
+def test_uploaded_and_disk_duplicate_ids_require_project_scope(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from services.radiance import media
+    from services.radiance.media import resolve_media_inputs, store_asset_upload
+
+    monkeypatch.setattr(media, "ASSET_UPLOAD_ROOT", tmp_path / "uploads")
+    projects_root = tmp_path / "projects"
+    monkeypatch.setattr(media, "PROJECTS_ROOT", projects_root)
+    uploaded = store_asset_upload(
+        "upload-project", "shared", b"uploaded", "pixel.png", "image/png", "image"
+    )
+    disk_project = projects_root / "disk-project"
+    disk_assets = disk_project / "assets"
+    disk_assets.mkdir(parents=True)
+    disk_file = disk_assets / "disk.png"
+    disk_file.write_bytes(b"disk")
+    (disk_project / "project.json").write_text(
+        json.dumps(
+            {
+                "id": "disk-project",
+                "assets": {
+                    "shared": {"id": "shared", "type": "image", "src": "assets/disk.png"}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="ambiguous"):
+        resolve_media_inputs([RadianceAssetReference("shared")])
+
+    uploaded_scoped = resolve_media_inputs(
+        [RadianceAssetReference("shared")], project_id="upload-project"
+    )
+    disk_scoped = resolve_media_inputs(
+        [RadianceAssetReference("shared")], project_id="disk-project"
+    )
+    assert uploaded_scoped[0].path == uploaded.resolve()
+    assert disk_scoped[0].path == disk_file.resolve()
+
+
 @pytest.mark.anyio
 async def test_model_load_status_is_scoped_to_model() -> None:
     from routers.radiance import _manifest_payload

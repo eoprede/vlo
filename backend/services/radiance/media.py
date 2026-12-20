@@ -117,12 +117,14 @@ def _project_identity(project_dir: Path) -> set[str]:
 def _matching_assets(
     asset_id: str, project_id: str | None
 ) -> list[tuple[Path, Mapping[str, Any]]]:
-    # An explicit backend upload is authoritative for its project/asset pair.
+    # A project-scoped upload is authoritative for its project/asset pair.
+    # Without a project scope, retain uploaded matches and also scan disk
+    # projects so duplicate IDs across the two stores remain ambiguous.
     uploaded = _matching_uploaded_assets(asset_id, project_id)
-    if uploaded:
+    if uploaded and project_id is not None:
         return uploaded
 
-    matches: list[tuple[Path, Mapping[str, Any]]] = []
+    matches: list[tuple[Path, Mapping[str, Any]]] = list(uploaded)
     for project_dir in _project_directories():
         identities = _project_identity(project_dir)
         if project_id is not None and project_id not in identities:
