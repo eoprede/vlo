@@ -380,9 +380,10 @@ def _fallback_parameters(
         )
         names.add(name)
 
-    image_enabled = _capability_flag(values, "image_generation") or _capability_flag(
-        values, "image_edit"
+    image_edit_enabled = _capability_flag(values, "image_edit") or _capability_flag(
+        values, "imageEditing"
     )
+    image_enabled = _capability_flag(values, "image_generation") or image_edit_enabled
     video_enabled = _capability_flag(values, "video_generation")
     if image_enabled or video_enabled:
         add("prompt", "string", required=True)
@@ -418,7 +419,7 @@ def _fallback_parameters(
             backgrounds.insert(1, "transparent")
         add("background", "enum", choices=tuple(backgrounds))
 
-        if _capability_flag(values, "image_edit"):
+        if image_edit_enabled:
             add("image", "image")
         if _capability_flag(values, "image_edit_mask") or _capability_flag(
             values, "image_mask"

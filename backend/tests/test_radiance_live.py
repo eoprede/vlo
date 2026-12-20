@@ -34,6 +34,15 @@ RADIANCE_URL = os.environ.get("RADIANCE_URL")
 RADIANCE_API_KEY = os.environ.get("RADIANCE_API_KEY")
 IMAGE_MODEL = "qwen-image-2.1-iq8r"
 VIDEO_MODEL = "minimax-h3-ref2va"
+TERMINAL_VIDEO_STATES = {
+    "completed",
+    "succeeded",
+    "failed",
+    "cancelled",
+    "canceled",
+    "expired",
+    "output_unavailable",
+}
 
 pytestmark = pytest.mark.skipif(
     not RADIANCE_URL, reason="RADIANCE_URL is not set; live Radiance tests are opt-in"
@@ -128,6 +137,139 @@ async def _preload_model(
         _save_json(root / "preload.json", artifact)
 
 
+def _lifecycle_image_request(model: str) -> RadianceGenerationRequest:
+    return RadianceGenerationRequest(
+        model=model,
+        prompt="cold initialization and model swap probe",
+        parameters={
+            "stream": False,
+            "num_inference_steps": 2,
+            "size": "768x448",
+        },
+    )
+
+
+def _lifecycle_video_request(reference: Path, model: str = VIDEO_MODEL) -> RadianceGenerationRequest:
+    reference_asset = RadianceAssetReference("lifecycle-reference", "reference")
+    return RadianceGenerationRequest(
+        model=model,
+        prompt="cold initialization and model swap probe",
+        operation="video",
+        parameters={
+            "seconds": 6,
+            "size": "768x448",
+            "num_inference_steps": 2,
+        },
+        references=(reference_asset,),
+        resolved_media=(
+            ResolvedRadianceMedia(
+                reference_asset.asset_id,
+                reference_asset.kind,
+                reference,
+                "image/png",
+            ),
+        ),
+    )
+
+
+async def _submit_lifecycle_image(
+    client: RadianceClient,
+    request: RadianceGenerationRequest,
+    root: Path,
+    label: str,
+) -> None:
+    events = [event async for event in client.generate_image(request)]
+    _save_json(
+        root / f"{label}-events.json",
+        [{"event": event.event, "data": dict(event.data)} for event in events],
+    )
+    errors = [event for event in events if event.event == "error"]
+    assert not errors, errors
+    assert any(event.event.endswith("completed") for event in events), events
+
+
+async def _wait_for_model_state(
+    client: RadianceClient, model: str, expected: str, timeout: float = 60
+) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        entry = await _model_entry(client, model)
+        if entry.get("state") == expected:
+            return
+        if asyncio.get_running_loop().time() >= deadline:
+            raise TimeoutError(f"model {model!r} did not reach state {expected!r}")
+        await asyncio.sleep(1)
+
+
+async def _ensure_cold_model(
+    client: RadianceClient,
+    target: str,
+    displacement_model: str,
+    root: Path,
+) -> None:
+    """Use a real request to displace a resident model when admin is unavailable."""
+
+    current = await _model_entry(client, target)
+    if current.get("state") == "cold":
+        return
+    label = f"{target}-displacement"
+    if displacement_model == VIDEO_MODEL:
+        reference = root / f"{label}.png"
+        _write_png(reference, (50, 100, 180))
+        await _submit_lifecycle_video(
+            client,
+            _lifecycle_video_request(reference, displacement_model),
+            root,
+            label,
+        )
+    else:
+        await _submit_lifecycle_image(
+            client,
+            _lifecycle_image_request(displacement_model),
+            root,
+            label,
+        )
+    await _wait_for_model_state(client, target, "cold")
+
+
+def _assert_model_transition(
+    before: dict[str, object], after: dict[str, object], model: str
+) -> None:
+    before_loads = before.get("loads", 0)
+    after_loads = after.get("loads", 0)
+    assert type(before_loads) is int and type(after_loads) is int
+    assert after.get("state") != before.get("state") or after_loads > before_loads, (
+        f"model {model!r} had no load/state transition: before={before}, after={after}"
+    )
+
+
+async def _submit_lifecycle_video(
+    client: RadianceClient,
+    request: RadianceGenerationRequest,
+    root: Path,
+    label: str = "swap-video",
+) -> None:
+    job = await asyncio.wait_for(
+        client.create_video(request),
+        timeout=float(os.environ.get("RADIANCE_LIVE_VIDEO_SUBMIT_TIMEOUT", "120")),
+    )
+    assert job.raw.get("model") == request.model, dict(job.raw)
+    deadline = asyncio.get_running_loop().time() + float(
+        os.environ.get("RADIANCE_LIVE_VIDEO_TIMEOUT", "300")
+    )
+    while job.status not in TERMINAL_VIDEO_STATES:
+        assert asyncio.get_running_loop().time() < deadline, (
+            f"video {job.id} did not finish before the lifecycle timeout"
+        )
+        await asyncio.sleep(2)
+        job = await client.get_video(job.id)
+    _save_json(
+        root / f"{label}.json",
+        {"id": job.id, "status": job.status, "raw": dict(job.raw)},
+    )
+    assert job.status in {"completed", "succeeded"}, dict(job.raw)
+
+
 def _request_metadata(request: RadianceGenerationRequest) -> dict[str, object]:
     return {
         "model": request.model,
@@ -143,7 +285,10 @@ async def _refresh_with_optional_load(
     client: RadianceClient,
     model: str,
     root: Path,
+    submit: Callable[[], Awaitable[None]],
 ):
+    """Refresh capabilities and always exercise a real generation submission."""
+
     try:
         manifest = await provider.refresh_capabilities(model, load_model=True)
     except httpx.HTTPStatusError as exc:
@@ -156,10 +301,18 @@ async def _refresh_with_optional_load(
     else:
         status = provider.last_model_load.get(model, {})
         if status.get("status") not in {"unauthorized", "unavailable"}:
+            await submit()
             return manifest
         _save_json(root / "admin-load-error.json", status)
-    await _preload_model(http, client, model, root)
-    return await provider.refresh_capabilities(model, load_model=False)
+    preloaded = await _preload_model(http, client, model, root)
+    manifest = await provider.refresh_capabilities(model, load_model=False)
+    if not preloaded:
+        _save_json(
+            root / "submission-load.json",
+            {"model": model, "submission_required": True},
+        )
+    await submit()
+    return manifest
 
 
 def _save_event_image(event: RadianceImageEvent, destination: Path) -> None:
@@ -348,7 +501,11 @@ async def test_capability_refresh_is_separate_from_cold_model_initialization() -
     try:
         async with _clients() as (http, client):
             provider = RadianceProvider(client=client)
+            await _ensure_cold_model(
+                client, IMAGE_MODEL, VIDEO_MODEL, root
+            )
             before = await _model_entry(client, IMAGE_MODEL)
+            assert before.get("state") == "cold", before
             _save_json(root / "models-before.json", before)
             clear_capability_manifest_cache()
             manifest = await provider.refresh_capabilities(IMAGE_MODEL)
@@ -356,8 +513,27 @@ async def test_capability_refresh_is_separate_from_cold_model_initialization() -
             assert after_refresh.get("state") == before.get("state")
             assert after_refresh.get("loads") == before.get("loads")
 
+            async def submit_cold_initialization() -> None:
+                await _submit_lifecycle_image(
+                    client,
+                    _lifecycle_image_request(IMAGE_MODEL),
+                    root,
+                    "cold-initialization",
+                )
+
             manifest = await _refresh_with_optional_load(
-                provider, http, client, IMAGE_MODEL, root
+                provider,
+                http,
+                client,
+                IMAGE_MODEL,
+                root,
+                submit_cold_initialization,
+            )
+            after_initialization = await _model_entry(client, IMAGE_MODEL)
+            _assert_model_transition(before, after_initialization, IMAGE_MODEL)
+            _save_json(
+                root / "initialization-transition.json",
+                {"before": before, "after": after_initialization},
             )
             assert manifest.model == IMAGE_MODEL
             before_second_refresh = await _model_entry(client, IMAGE_MODEL)
@@ -384,16 +560,63 @@ async def test_model_swap_invalidates_the_previous_capability_manifest() -> None
     try:
         async with _clients() as (http, client):
             provider = RadianceProvider(client=client)
+            await _ensure_cold_model(
+                client, IMAGE_MODEL, VIDEO_MODEL, root
+            )
+            first_before = await _model_entry(client, IMAGE_MODEL)
+            assert first_before.get("state") == "cold", first_before
+
+            async def submit_first_model() -> None:
+                await _submit_lifecycle_image(
+                    client,
+                    _lifecycle_image_request(IMAGE_MODEL),
+                    root,
+                    "swap-first",
+                )
+
             first = await _refresh_with_optional_load(
-                provider, http, client, IMAGE_MODEL, root
+                provider,
+                http,
+                client,
+                IMAGE_MODEL,
+                root,
+                submit_first_model,
+            )
+            first_after = await _model_entry(client, IMAGE_MODEL)
+            _assert_model_transition(first_before, first_after, IMAGE_MODEL)
+            _save_json(
+                root / "first-transition.json",
+                {"before": first_before, "after": first_after},
             )
             assert get_cached_capability_manifest(IMAGE_MODEL) is first
             _save_json(
                 root / "first-capabilities.json",
                 {"model": first.model, "parameters": [item.name for item in first.parameters]},
             )
+
+            reference = root / "swap-reference.png"
+            _write_png(reference, (50, 100, 180))
+            video_request = _lifecycle_video_request(reference)
+            await _ensure_cold_model(client, VIDEO_MODEL, IMAGE_MODEL, root)
+            second_before = await _model_entry(client, VIDEO_MODEL)
+            assert second_before.get("state") == "cold", second_before
+
+            async def submit_second_model() -> None:
+                await _submit_lifecycle_video(client, video_request, root)
+
             second = await _refresh_with_optional_load(
-                provider, http, client, VIDEO_MODEL, root
+                provider,
+                http,
+                client,
+                VIDEO_MODEL,
+                root,
+                submit_second_model,
+            )
+            second_after = await _model_entry(client, VIDEO_MODEL)
+            _assert_model_transition(second_before, second_after, VIDEO_MODEL)
+            _save_json(
+                root / "second-transition.json",
+                {"before": second_before, "after": second_after},
             )
             assert second.model == VIDEO_MODEL
             assert get_cached_capability_manifest(IMAGE_MODEL) is None

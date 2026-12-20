@@ -230,6 +230,25 @@ def test_fallback_normalizes_image_flags_and_limits_without_parameters() -> None
     validate_capability_manifest(manifest)
 
 
+@pytest.mark.parametrize(
+    "capabilities",
+    [
+        {"imageEditing": True},
+        {"image_generation": True, "imageEditing": True},
+    ],
+)
+def test_fallback_normalizes_image_editing_alias_without_parameters(
+    capabilities: dict[str, object],
+) -> None:
+    manifest = normalize_capability_manifest(
+        "flags-only-image", {"capabilities": capabilities}
+    )
+
+    parameters = {parameter.name: parameter for parameter in manifest.parameters}
+    assert parameters["image"].data_type == "image"
+    validate_capability_manifest(manifest)
+
+
 def test_fallback_normalizes_video_flags_limits_and_media() -> None:
     manifest = normalize_capability_manifest(
         "minimax-h3-ref2va",
