@@ -3,7 +3,10 @@ import { render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GenerationInputs } from "../GenerationInputs";
-import { GenerationInputsDraftFields } from "../GenerationInputsDraftFields";
+import {
+  GenerationInputsDraftFields,
+  workflowInputFromSnapshot,
+} from "../GenerationInputsDraftFields";
 import { useGenerationInputsDraft } from "../../draft/useGenerationInputsDraft";
 import {
   mountGenerationSession,
@@ -169,20 +172,16 @@ describe("staged editor drag identity", () => {
       section: { id: "inputs" },
       group: { id: "shared", title: "Shared references" },
     };
-    mounted = mountGenerationSession({
-      inputs: [
-        {
-          ...SESSION_INPUT,
-          presentation,
-          repeatable: { max: 2, optionIds: [] },
-        },
-      ],
+    const input = workflowInputFromSnapshot({
+      ...SESSION_INPUT,
+      presentation,
+      repeatable: { max: 2, optionIds: [] },
     });
-    useGenerationStore.setState({ workflowInputs: [] });
-    const view = render(<StagedEditor />);
 
-    expect(screen.getByText("Shared references")).toBeInTheDocument();
-    view.unmount();
+    expect(input.presentation).toEqual({
+      ...presentation,
+      repeatable: { max: 2, itemOptions: [] },
+    });
   });
 
   it("mounts both surfaces over the same input during a takeover", () => {

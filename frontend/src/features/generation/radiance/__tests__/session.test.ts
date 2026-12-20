@@ -111,7 +111,7 @@ describe("Radiance session contract", () => {
     ).toEqual(["keyframe", "edit_image", "mask"]);
   });
 
-  it("imports attach-capture media into references", async () => {
+  it("imports attach-capture media with its target kind and options", async () => {
     mocks.addLocalAsset.mockResolvedValue({ id: "captured-asset" });
     const controller = makeController();
     const capture = {
@@ -128,18 +128,53 @@ describe("Radiance session contract", () => {
         media: [
           {
             kind: "attach-capture",
-            inputId: "141:image",
-            slotId: "141:image:0",
+            inputId: "141:keyframe",
+            slotId: "141:keyframe:0",
             capture,
+            itemOptions: [{ optionId: "audio", value: true }],
           },
         ],
       } as never,
       [],
     );
 
-    await waitFor(() => expect(controller.setReferences).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(controller.references).toEqual([
+        {
+          assetId: "captured-asset",
+          mediaKind: "keyframe",
+          options: { audio: true },
+        },
+      ]),
+    );
+    expect(controller.setReferences).toHaveBeenCalled();
+  });
+
+  it("preserves the target media kind when attaching a new asset", () => {
+    const controller = makeController();
+
+    commitRadianceSession(
+      controller,
+      {
+        textInputs: new Map(),
+        widgets: [],
+        media: [
+          {
+            kind: "attach",
+            inputId: "141:keyframe",
+            slotId: "141:keyframe:0",
+            assetId: "a",
+            itemId: "media-a",
+            moveTo: null,
+            itemOptions: [],
+          },
+        ],
+      } as never,
+      [makeAsset("a")],
+    );
+
     expect(controller.references).toEqual([
-      { assetId: "captured-asset", mediaKind: "reference" },
+      { assetId: "a", mediaKind: "keyframe" },
     ]);
   });
 
@@ -167,5 +202,9 @@ describe("Radiance session contract", () => {
     );
 
     expect(controller.references[0]?.options).toEqual({ audio: true });
+    const publication = createRadianceSessionPublication(controller, [makeAsset("a")]);
+    expect(
+      publication.inputs.find((input) => input.id !== "prompt")?.media?.[0]?.options,
+    ).toEqual({ audio: true });
   });
 });

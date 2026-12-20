@@ -635,8 +635,8 @@ export const GenerationInputs = memo(function GenerationInputs({
       | { kind: "anchor"; sectionId: string; edge: "before" | "after" }
     >
   >(
-    () =>
-      renderableSections.flatMap(
+    () => {
+      const items = renderableSections.flatMap(
         (
           section,
         ): Array<
@@ -659,8 +659,24 @@ export const GenerationInputs = memo(function GenerationInputs({
                 ),
                 { kind: "anchor" as const, sectionId: section.id, edge: "after" as const },
               ],
-      ),
-    [renderableSections],
+      );
+      const renderedSectionIds = new Set(
+        renderableSections.map((section) => section.id),
+      );
+      for (const section of sections) {
+        const sectionId = normalizeSectionId(section.id);
+        if (!sectionId || renderedSectionIds.has(sectionId)) continue;
+        // Workflow rules can select an empty native section. It has no panel
+        // chrome to render, but its extension anchors still need a home.
+        items.push(
+          { kind: "anchor", sectionId, edge: "before" },
+          { kind: "anchor", sectionId, edge: "after" },
+        );
+        renderedSectionIds.add(sectionId);
+      }
+      return items;
+    },
+    [renderableSections, sections],
   );
   // A loader switched off through its bypass choice takes the rest of its
   // node's controls with it: they configure a node this run leaves out.

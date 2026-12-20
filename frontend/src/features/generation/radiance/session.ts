@@ -86,7 +86,10 @@ function createReferenceInputs(
       thumbnail: asset.thumbnail,
       mediaType,
       hasAudio: asset.hasAudio ?? null,
-      options: mediaType === "video" && asset.hasAudio ? { audio: true } : {},
+      options: {
+        ...(mediaType === "video" && asset.hasAudio ? { audio: true } : {}),
+        ...reference.options,
+      },
       preparing: false,
     };
     return [
@@ -173,6 +176,32 @@ function referenceMediaKind(asset: Asset | undefined): RadianceReferenceInput["m
   return asset?.type === "audio" ? "song_guide" : "reference";
 }
 
+const REFERENCE_MEDIA_KINDS: readonly RadianceReferenceInput["mediaKind"][] = [
+  "reference",
+  "keyframe",
+  "song_guide",
+  "edit_image",
+  "mask",
+];
+
+function isReferenceMediaKind(
+  value: string | undefined,
+): value is RadianceReferenceInput["mediaKind"] {
+  return value !== undefined && REFERENCE_MEDIA_KINDS.includes(value as RadianceReferenceInput["mediaKind"]);
+}
+
+function referenceKindFromSlot(
+  slotId: string,
+  fallback: RadianceReferenceInput["mediaKind"],
+): RadianceReferenceInput["mediaKind"] {
+  const segments = slotId.split(":");
+  // Slot ids end in the ordinal; input ids may end in the media kind instead.
+  for (const candidate of [segments.at(-1), segments.at(-2)]) {
+    if (isReferenceMediaKind(candidate)) return candidate;
+  }
+  return fallback;
+}
+
 function referenceKindForSlot(
   references: readonly RadianceReferenceInput[],
   slotId: string,
@@ -182,7 +211,18 @@ function referenceKindForSlot(
     (reference, referenceIndex) =>
       referenceSlotId(reference, referenceIndex) === slotId,
   );
-  return index >= 0 ? references[index].mediaKind : fallback;
+  return index >= 0
+    ? references[index].mediaKind
+    : referenceKindFromSlot(slotId, fallback);
+}
+
+function referenceOptions(
+  itemOptions: readonly { readonly optionId: string; readonly value: boolean }[],
+): Readonly<Record<string, boolean>> | undefined {
+  if (itemOptions.length === 0) return undefined;
+  return Object.fromEntries(
+    itemOptions.map(({ optionId, value }) => [optionId, value]),
+  );
 }
 
 /** Apply a validated session commit to the native Radiance controller. */
@@ -216,13 +256,16 @@ export function commitRadianceSession(
     if (media.kind === "attach") {
       const asset = assets.find((candidate) => candidate.id === media.assetId);
       if (!asset) continue;
+      const fallbackKind = referenceKindForSlot(
+        [],
+        media.inputId,
+        referenceMediaKind(asset),
+      );
+      const options = referenceOptions(media.itemOptions);
       const reference: RadianceReferenceInput = {
         assetId: asset.id,
-        mediaKind: referenceKindForSlot(
-          references,
-          media.slotId,
-          referenceMediaKind(asset),
-        ),
+        mediaKind: referenceKindForSlot(references, media.slotId, fallbackKind),
+        ...(options ? { options } : {}),
       };
       references.splice(media.moveTo ?? references.length, 0, reference);
       continue;
@@ -233,17 +276,15 @@ export function commitRadianceSession(
           ? media.capture.file
           : media.capture.options?.preparedVideoFile ?? media.capture.thumbnailFile;
       if (!file) continue;
-      const mediaKind = referenceKindForSlot(
-        references,
-        media.slotId,
-        "reference",
-      );
+      const fallbackKind = referenceKindForSlot([], media.inputId, "reference");
+      const mediaKind = referenceKindForSlot(references, media.slotId, fallbackKind);
+      const options = referenceOptions(media.itemOptions);
       void addLocalAsset(file)
         .then((asset) => {
           if (!asset) return;
           controller.setReferences([
             ...controller.references,
-            { assetId: asset.id, mediaKind },
+            { assetId: asset.id, mediaKind, ...(options ? { options } : {}) },
           ]);
         })
         .catch(() => undefined);

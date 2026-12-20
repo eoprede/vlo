@@ -167,7 +167,7 @@ function stageableAsset(
   return resolveAssetType(asset) !== "video";
 }
 
-function workflowInputFromSnapshot(
+export function workflowInputFromSnapshot(
   snapshot: GenerationInputSnapshot,
 ): WorkflowInput {
   const presentation: WorkflowInputPresentation = {

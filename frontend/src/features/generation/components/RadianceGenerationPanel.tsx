@@ -47,6 +47,7 @@ const GenerationJobRow = styled(Box)(({ theme }) => ({
 }));
 
 const TERMINAL_JOB_STATUSES = new Set<string>([
+  "completed",
   "succeeded",
   "failed",
   "cancelled",

@@ -223,6 +223,11 @@ describe("RadianceGenerationPanel", () => {
         outputs: [],
       },
     ];
+    jobs.push({
+      ...jobs[0],
+      generationId: "completed-1",
+      status: "completed",
+    });
     render(
       <RadianceGenerationPanel
         controller={makeController({
@@ -249,6 +254,9 @@ describe("RadianceGenerationPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel queued-1" }));
     expect(cancel).toHaveBeenNthCalledWith(1, "active-1");
     expect(cancel).toHaveBeenNthCalledWith(2, "queued-1");
+    expect(
+      screen.queryByRole("button", { name: "Cancel completed-1" }),
+    ).not.toBeInTheDocument();
   });
 
   it("does not duplicate core prompt controls", () => {

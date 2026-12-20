@@ -100,7 +100,6 @@ export function GenerationExtensionHosts({
   const anchorSlots = useMemo(() => {
     const slots = new Set<string>();
     for (const section of sections) {
-      if (!section.extension) continue;
       const segment = anchorSegment(section.id);
       if (!segment) continue;
       slots.add(`generation.section.${segment}.before`);
