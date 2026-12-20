@@ -190,7 +190,18 @@ function outputFromUnknown(
   };
   const mimeType = value.mime_type ?? value.mimeType;
   if (typeof mimeType === "string") output.mimeType = mimeType;
+  if (typeof value.subfolder === "string") output.subfolder = value.subfolder;
+  if (typeof value.type === "string") output.type = value.type;
   return output;
+}
+
+function outputIdentity(output: RadianceOutput): string {
+  return JSON.stringify([
+    output.filename,
+    output.subfolder ?? "",
+    output.type ?? "",
+    output.url,
+  ]);
 }
 
 function collectOutputs(
@@ -221,10 +232,26 @@ function collectOutputs(
   }
   const seen = new Set<string>();
   return outputs.filter((output) => {
-    if (seen.has(output.filename)) return false;
-    seen.add(output.filename);
+    const identity = outputIdentity(output);
+    if (seen.has(identity)) return false;
+    seen.add(identity);
     return true;
   });
+}
+
+function hasFinalizedOutputMetadata(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (typeof value.path === "string" && value.path.length > 0) return true;
+  for (const key of ["viewUrl", "view_url", "download_url", "downloadUrl"]) {
+    const candidate = value[key];
+    if (typeof candidate === "string" && resolveVloOutputUrl(candidate) !== null) return true;
+  }
+  for (const key of ["outputs", "output", "data", "job", "manifest", "media_metadata"]) {
+    const nested = value[key];
+    if (Array.isArray(nested) && nested.some(hasFinalizedOutputMetadata)) return true;
+    if (isRecord(nested) && hasFinalizedOutputMetadata(nested)) return true;
+  }
+  return false;
 }
 
 function jobProjectId(value: unknown): string | null {
@@ -272,13 +299,16 @@ function jobFromUnknown(
   const operation = normalizeOperation(
     source.operation ?? existing?.operation ?? fallbackOperation,
   );
+  const shouldCollectOutputs = status !== "partial" && (
+    status === "succeeded" ||
+    (operation !== "video" && status === "completed") ||
+    hasFinalizedOutputMetadata(source)
+  );
   const outputs = [
     ...(existing?.outputs ?? []),
-    ...collectOutputs(source, generationId, operation),
+    ...(shouldCollectOutputs ? collectOutputs(source, generationId, operation) : []),
   ].filter((output, index, all) =>
-    all.findIndex((candidate) =>
-      candidate.filename === output.filename && candidate.url === output.url
-    ) === index,
+    all.findIndex((candidate) => outputIdentity(candidate) === outputIdentity(output)) === index,
   );
   const job: RadianceGenerationJob = {
     generationId,
@@ -390,8 +420,8 @@ function toGenerationJob(job: RadianceGenerationJob): GenerationJob {
     currentNode: null,
     outputs: job.outputs.map((output) => ({
       filename: output.filename,
-      subfolder: "",
-      type: "radiance",
+      subfolder: output.subfolder ?? "",
+      type: output.type ?? "radiance",
       viewUrl: output.url,
       download_url: output.url,
       mime_type: output.mimeType,
@@ -417,7 +447,7 @@ function deliveryEventFromManifest(
   // ComfyUI deliveries share the same socket but are not Radiance jobs.
   if (
     context?.provider === "comfyui" ||
-    (context?.provider !== "radiance" && !contextGenerationId && manifest.workflow_source_id)
+    (context?.provider !== "radiance" && !contextGenerationId)
   ) {
     return null;
   }

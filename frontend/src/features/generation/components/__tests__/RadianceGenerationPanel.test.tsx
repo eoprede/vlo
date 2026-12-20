@@ -308,6 +308,24 @@ describe("RadianceGenerationPanel", () => {
     expect(container.querySelector('[data-media-kind="reference"]')).not.toBeNull();
   });
 
+  it("does not offer image generation for required video-only parameters", () => {
+    const videoManifest = capabilityManifest([
+      parameter("prompt", "string", { required: true }),
+      parameter("first_frame", "string", { required: true }),
+      parameter("guide", "string", { depends_on: ["first_frame"] }),
+    ]);
+    render(
+      <RadianceGenerationPanel
+        controller={makeController({ manifest: videoManifest, operation: "image" })}
+      />,
+    );
+
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "Operation" }));
+    expect(screen.queryByRole("option", { name: "Image generation" })).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Video generation" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("First frame")).not.toBeInTheDocument();
+  });
+
   it("derives operation and media availability from the manifest", () => {
     const availableManifest = capabilityManifest(
       [parameter("prompt", "string")],

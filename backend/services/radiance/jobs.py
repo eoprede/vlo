@@ -960,7 +960,7 @@ class GenerationQueue:
         self._persist_manifest(entry)
 
     def _output_filename(self, entry: _QueueEntry, default_suffix: str) -> str:
-        for key in ("output_filename", "filename", "content_filename"):
+        for key in ("output_filename", "filename", "content_filename", "name"):
             value = entry.raw_job.get(key)
             if isinstance(value, str) and value.strip():
                 return Path(value).name

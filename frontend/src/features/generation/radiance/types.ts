@@ -78,6 +78,8 @@ export interface RadianceOutput {
   filename: string;
   url: string;
   mimeType?: string;
+  subfolder?: string;
+  type?: string;
 }
 
 export interface RadianceGenerationJob {

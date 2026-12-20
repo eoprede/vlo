@@ -13,11 +13,6 @@ const DEFAULT_MEDIA_KINDS: Record<RadianceOperation, readonly RadianceMediaKind[
   edit: ["edit_image", "mask"],
   video: ["reference", "keyframe", "song_guide", "edit_image"],
 };
-const SUBMISSION_MEDIA_KINDS: Record<RadianceOperation, readonly RadianceMediaKind[]> = {
-  image: ["reference", "keyframe", "song_guide", "edit_image", "mask"],
-  edit: ["reference", "keyframe", "song_guide", "edit_image", "mask"],
-  video: ["reference", "keyframe", "song_guide", "edit_image"],
-};
 const OPERATION_FLAGS: Record<RadianceOperation, readonly string[]> = {
   image: ["imageGeneration", "image_generation", "generateImage"],
   edit: ["imageEditing", "image_editing", "imageEdit", "image_edit"],
@@ -32,21 +27,31 @@ const MEDIA_FLAGS: Record<RadianceMediaKind, readonly string[]> = {
 };
 const CORE_PARAMETER_NAMES = new Set(["model", "prompt", "operation", "task"]);
 const MEDIA_DATA_TYPES = new Set(["image", "video", "audio", "mask", "reference"]);
-const MEDIA_PARAMETER_NAMES = new Set([
-  "first_frame",
-  "last_frame",
-  "keyframe",
-  "keyframes",
-  "guide_audio",
-  "song_guide",
-  "edit_image",
-  "input_reference",
-  "mask",
-  "masks",
-  "ref_image",
-  "reference",
-  "reference_image",
-]);
+const MEDIA_PARAMETER_NAMES = new Set(
+  [
+    "first_frame",
+    "last_frame",
+    "keyframe",
+    "keyframes",
+    "guide_audio",
+    "song_guide",
+    "edit_image",
+    "input_reference",
+    "mask",
+    "masks",
+    "ref_image",
+    "reference",
+    "reference_image",
+  ].map(normalizedKey),
+);
+const VIDEO_ONLY_PARAMETER_NAMES = new Set(
+  ["duration", "first_frame", "last_frame", "guide_audio", "song_guide", "task"].map(
+    normalizedKey,
+  ),
+);
+const EDIT_ONLY_PARAMETER_NAMES = new Set(
+  ["mask", "masks", "edit_image", "input_reference", "image_edit"].map(normalizedKey),
+);
 
 function normalizedKey(value: string): string {
   return value.toLowerCase().replaceAll("_", "").replaceAll("-", "").replaceAll(" ", "");
@@ -61,6 +66,17 @@ function parameterNames(parameter: RadianceParameterDefinition): Set<string> {
     [parameter.name, parameter.api_field]
       .filter((name): name is string => typeof name === "string")
       .map(normalizedKey),
+  );
+}
+
+function hasRequiredParameter(
+  manifest: RadianceCapabilityManifest,
+  names: ReadonlySet<string>,
+): boolean {
+  return manifest.parameters.some(
+    (parameter) =>
+      parameter.required === true &&
+      [...parameterNames(parameter)].some((name) => names.has(name)),
   );
 }
 
@@ -117,14 +133,23 @@ export function availableOperations(
 ): RadianceOperation[] {
   if (!manifest) return [...OPERATIONS];
   const flags = OPERATIONS.map((operation) => flagValue(manifest, OPERATION_FLAGS[operation]));
+  let candidates: RadianceOperation[];
   if (flags.some((flag) => flag !== null)) {
-    return OPERATIONS.filter((_, index) => flags[index] === true);
+    candidates = OPERATIONS.filter((_, index) => flags[index] === true);
+  } else {
+    const evidence = OPERATIONS.map((operation) => operationParameterEvidence(manifest, operation));
+    candidates = evidence.some(Boolean)
+      ? OPERATIONS.filter((_, index) => evidence[index])
+      : [...OPERATIONS];
   }
-  const evidence = OPERATIONS.map((operation) => operationParameterEvidence(manifest, operation));
-  if (evidence.some(Boolean)) {
-    return OPERATIONS.filter((_, index) => evidence[index]);
-  }
-  return [...OPERATIONS];
+  const requiredVideo = hasRequiredParameter(manifest, VIDEO_ONLY_PARAMETER_NAMES);
+  const requiredEdit = hasRequiredParameter(manifest, EDIT_ONLY_PARAMETER_NAMES);
+  return candidates.filter((operation) => {
+    if (operation === "image" && (requiredVideo || requiredEdit)) return false;
+    if (operation === "edit" && requiredVideo) return false;
+    if (operation === "video" && requiredEdit) return false;
+    return true;
+  });
 }
 
 function mediaParameterMatches(
@@ -168,12 +193,7 @@ export function filterReferencesForOperation(
   operation: RadianceOperation,
   references: readonly RadianceReferenceInput[],
 ): RadianceReferenceInput[] {
-  const allowed = new Set(SUBMISSION_MEDIA_KINDS[operation]);
-  if (manifest) {
-    for (const kind of [...allowed]) {
-      if (flagValue(manifest, MEDIA_FLAGS[kind]) === false) allowed.delete(kind);
-    }
-  }
+  const allowed = new Set(availableMediaKinds(manifest, operation));
   return references.filter((reference) => allowed.has(reference.mediaKind));
 }
 

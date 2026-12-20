@@ -201,6 +201,7 @@ describe("useRadianceGeneration", () => {
       result.current.setParameter("seed", 0);
       result.current.setParameter("enabled", false);
       result.current.setParameter("note", null);
+      result.current.setOperation("video");
       result.current.setReferences([
         { assetId: "asset-two", mediaKind: "reference" },
         { assetId: "asset-one", mediaKind: "keyframe", position: "first" },
@@ -478,7 +479,7 @@ describe("useRadianceGeneration", () => {
         type: "radiance_event",
         data: {
           generation_id: "generation-url",
-          status: "completed",
+          status: "succeeded",
           data: { url: "http://192.168.1.110:8000/v1/images/result.png" },
         },
       }),
@@ -541,5 +542,134 @@ describe("useRadianceGeneration", () => {
       const job = result.current.jobs.find((candidate) => candidate.generationId === "generation-delivery");
       expect(job?.outputs[0]?.url).toBe(viewUrl);
     });
+  });
+
+  it("filters hidden references when switching from edit to image", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    await waitFor(() => expect(result.current.manifest?.model).toBe("model-a"));
+
+    act(() => {
+      result.current.setOperation("edit");
+      result.current.setReferences([
+        { assetId: "reference-asset", mediaKind: "reference" },
+        { assetId: "edit-asset", mediaKind: "edit_image" },
+        { assetId: "mask-asset", mediaKind: "mask" },
+      ]);
+    });
+    act(() => result.current.setOperation("image"));
+
+    expect(result.current.references).toEqual([
+      { assetId: "reference-asset", mediaKind: "reference" },
+    ]);
+  });
+
+  it("retains same-filename outputs from distinct VLO URLs", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    const firstUrl = "/app/generation-delivery/projects/project-1/deliveries/one/files/outputs/result.png";
+    const secondUrl = "/app/generation-delivery/projects/project-1/deliveries/two/files/outputs/result.png";
+
+    act(() =>
+      socket.emit({
+        type: "radiance_event",
+        data: {
+          generation_id: "generation-duplicates",
+          status: "succeeded",
+          data: {
+            outputs: [
+              { filename: "result.png", subfolder: "first", type: "output", viewUrl: firstUrl },
+              { filename: "result.png", subfolder: "second", type: "output", viewUrl: secondUrl },
+            ],
+          },
+        },
+      }),
+    );
+
+    await waitFor(() => {
+      const job = result.current.jobs.find((candidate) => candidate.generationId === "generation-duplicates");
+      expect(job?.outputs).toHaveLength(2);
+    });
+    const outputs = result.current.jobs
+      .find((candidate) => candidate.generationId === "generation-duplicates")?.outputs ?? [];
+    expect(outputs.map((output) => output.url)).toEqual([firstUrl, secondUrl]);
+    expect(outputs.map((output) => output.subfolder)).toEqual(["first", "second"]);
+  });
+
+  it("does not finalize partial image previews", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+
+    act(() =>
+      socket.emit({
+        type: "radiance_event",
+        data: {
+          generation_id: "generation-partial",
+          status: "partial",
+          data: { url: "http://192.168.1.110:8000/v1/images/preview.png" },
+        },
+      }),
+    );
+
+    await waitFor(() => {
+      expect(
+        result.current.jobs.some((job) => job.generationId === "generation-partial"),
+      ).toBe(true);
+    });
+    expect(
+      result.current.jobs.find((job) => job.generationId === "generation-partial")?.outputs,
+    ).toEqual([]);
+  });
+
+  it("uses name-only provider filenames consistently", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+
+    act(() =>
+      socket.emit({
+        type: "radiance_event",
+        data: {
+          generation_id: "generation-name",
+          status: "completed",
+          data: { name: "final.png", url: "http://192.168.1.110:8000/v1/images/final.png" },
+        },
+      }),
+    );
+
+    await waitFor(() => {
+      const job = result.current.jobs.find((candidate) => candidate.generationId === "generation-name");
+      expect(job?.outputs[0]?.url).toBe("/radiance/outputs/generation-name/final.png");
+    });
+  });
+
+  it("ignores adopted ComfyUI deliveries without a provider marker", () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+
+    act(() =>
+      socket.emit({
+        type: "delivery_update",
+        data: {
+          delivery: {
+            delivery_id: "adopted-1",
+            project_id: "project-1",
+            prompt_id: "comfy-prompt",
+            status: "completed_pending_ack",
+            generation_metadata: { source: "generated", workflowName: "Legacy", inputs: [] },
+            outputs: [
+              {
+                filename: "legacy.png",
+                subfolder: "",
+                type: "output",
+                viewUrl: "/app/generation-delivery/projects/project-1/deliveries/adopted-1/files/outputs/legacy.png",
+              },
+            ],
+            preview_frames: [],
+          },
+        },
+      }),
+    );
+
+    expect(result.current.jobs).toEqual([]);
   });
 });

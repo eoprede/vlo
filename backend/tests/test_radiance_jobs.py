@@ -518,6 +518,43 @@ async def test_url_completed_image_is_downloaded_before_success(
     assert output.read_bytes() == b"downloaded image"
 
 
+@pytest.mark.anyio
+async def test_name_only_image_output_uses_provider_filename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import config
+    from services.radiance.client import RadianceClient
+    from services.radiance.provider import RadianceProvider
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(
+                200,
+                json={"data": [{"id": "model", "capabilities": {"parameters": {}}}]},
+            )
+        if request.url.path == "/v1/images/generations":
+            return httpx.Response(
+                200,
+                json={"data": [{"name": "final.png", "b64_json": "Y29tcGxldGVkIGltYWdl"}]},
+            )
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    monkeypatch.setattr(config, "RUNTIME_ROOT", tmp_path)
+    async with RadianceClient(
+        "http://radiance.test",
+        http_client=httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="http://radiance.test"
+        ),
+    ) as client:
+        provider = RadianceProvider(client=client)
+        generation_id = provider.enqueue(_request())
+        await asyncio.wait_for(provider.generation_queue.wait(), timeout=2)
+        job = provider.get_job(generation_id)
+
+    assert job["status"] == "succeeded"
+    assert (tmp_path / "radiance" / "outputs" / "final.png").read_bytes() == b"completed image"
+
+
 def test_routes_expose_queue_submission_and_status(monkeypatch: pytest.MonkeyPatch) -> None:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
