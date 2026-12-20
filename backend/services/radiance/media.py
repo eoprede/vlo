@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
+import re
+import uuid
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from config import PROJECTS_ROOT
+from config import PROJECTS_ROOT, RUNTIME_ROOT
 
 from .requests import RadianceAssetReference, ResolvedRadianceMedia
+
+ASSET_UPLOAD_ROOT = RUNTIME_ROOT / "radiance_assets"
 
 _SUPPORTED_ASSET_TYPES = frozenset({"image", "video", "audio", "mask", "reference"})
 _IMAGE_KINDS = frozenset({"keyframe", "edit_image", "mask"})
@@ -69,10 +74,11 @@ def _project_directories() -> list[Path]:
 def _asset_entries(project_dir: Path) -> list[tuple[str, Mapping[str, Any]]]:
     entries: list[tuple[str, Mapping[str, Any]]] = []
     seen_paths: set[Path] = set()
+    # Current browser-persisted indexes take precedence over legacy metadata.
     for relative in (
-        "project.json",
-        ".vloproject/project.json",
         ".vloproject/assets.json",
+        ".vloproject/project.json",
+        "project.json",
         "assets.json",
     ):
         path = project_dir / relative
@@ -111,23 +117,69 @@ def _project_identity(project_dir: Path) -> set[str]:
 def _matching_assets(
     asset_id: str, project_id: str | None
 ) -> list[tuple[Path, Mapping[str, Any]]]:
+    # An explicit backend upload is authoritative for its project/asset pair.
+    uploaded = _matching_uploaded_assets(asset_id, project_id)
+    if uploaded:
+        return uploaded
+
     matches: list[tuple[Path, Mapping[str, Any]]] = []
     for project_dir in _project_directories():
         identities = _project_identity(project_dir)
         if project_id is not None and project_id not in identities:
             continue
-        for registered_id, entry in _asset_entries(project_dir):
-            if registered_id == asset_id or entry.get("id") == asset_id:
-                matches.append((project_dir, entry))
-                break
+        project_matches = [
+            (project_dir, entry)
+            for registered_id, entry in _asset_entries(project_dir)
+            if registered_id == asset_id or entry.get("id") == asset_id
+        ]
+        if project_matches:
+            # _asset_entries is current-first; never let a legacy duplicate win.
+            matches.append(project_matches[0])
     return matches
 
 
 def _source_value(entry: Mapping[str, Any]) -> str | None:
     for key in ("sourcePath", "source_path", "src", "path", "file"):
         value = entry.get(key)
-        if isinstance(value, str) and value.strip() and not value.startswith(("blob:", "http://", "https://")):
+        if isinstance(value, str) and value.strip() and not value.startswith("blob:"):
             return value.strip()
+    return None
+
+
+def _is_within(root: Path, candidate: Path) -> bool:
+    return candidate == root or root in candidate.parents
+
+
+def _static_url_candidate(source: str, project_dir: Path) -> Path | None:
+    """Map VLO's own static URLs back into its confined project stores."""
+
+    parsed = urlparse(source)
+    if parsed.scheme not in {"http", "https"} and not source.startswith("/"):
+        return None
+    parts = [part for part in unquote(parsed.path).split("/") if part]
+    if not parts or any(part in {".", ".."} for part in parts):
+        return None
+
+    if parts[0] == "static":
+        root = Path(PROJECTS_ROOT).resolve()
+        candidate = root.joinpath(*parts[1:]).resolve()
+        return candidate if _is_within(root, candidate) else None
+
+    if parts[0] == "projects" and len(parts) >= 4 and parts[2] == "assets":
+        project_id = parts[1]
+        for candidate_project in _project_directories():
+            if project_id not in _project_identity(candidate_project):
+                continue
+            root = candidate_project.resolve()
+            candidate = root.joinpath("assets", *parts[3:]).resolve()
+            if _is_within(root, candidate):
+                return candidate
+        return None
+
+    if parts[0] == "assets":
+        root = project_dir.resolve()
+        candidate = root.joinpath(*parts).resolve()
+        return candidate if _is_within(root, candidate) else None
     return None
 
 
@@ -137,6 +189,13 @@ def _resolve_file(project_dir: Path, entry: Mapping[str, Any], asset_id: str) ->
         raise FileNotFoundError(f"Asset {asset_id!r} has no local source file")
     if source.startswith("file://"):
         source = unquote(urlparse(source).path)
+
+    static_candidate = _static_url_candidate(source, project_dir)
+    if static_candidate is not None:
+        if static_candidate.is_file():
+            return static_candidate
+        raise FileNotFoundError(f"Asset {asset_id!r} source file does not exist: {source}")
+
     raw_path = Path(source).expanduser()
     candidates = [raw_path] if raw_path.is_absolute() else [project_dir / raw_path]
     # Older VLO indexes sometimes store only a filename even though the file
@@ -144,11 +203,97 @@ def _resolve_file(project_dir: Path, entry: Mapping[str, Any], asset_id: str) ->
     if not raw_path.is_absolute() and raw_path.parent == Path("."):
         candidates.append(project_dir / "assets" / raw_path)
 
+    project_root = project_dir.resolve()
     for candidate in candidates:
         resolved = candidate.resolve()
+        if not raw_path.is_absolute() and not _is_within(project_root, resolved):
+            continue
         if resolved.is_file():
             return resolved
     raise FileNotFoundError(f"Asset {asset_id!r} source file does not exist: {source}")
+
+
+def _safe_segment(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._ -]+", "_", value).strip(" .") or "project"
+
+
+def _upload_index_path() -> Path:
+    return Path(ASSET_UPLOAD_ROOT) / "index.json"
+
+
+def _read_upload_index() -> dict[str, object]:
+    payload = _read_json(_upload_index_path())
+    if not isinstance(payload, Mapping) or not isinstance(payload.get("projects"), Mapping):
+        return {"projects": {}}
+    return {"projects": dict(payload["projects"])}  # type: ignore[index]
+
+
+def _matching_uploaded_assets(
+    asset_id: str, project_id: str | None
+) -> list[tuple[Path, Mapping[str, Any]]]:
+    root = Path(ASSET_UPLOAD_ROOT)
+    projects = _read_upload_index()["projects"]
+    if not isinstance(projects, Mapping):
+        return []
+    matches: list[tuple[Path, Mapping[str, Any]]] = []
+    for registered_project, assets in projects.items():
+        if not isinstance(registered_project, str):
+            continue
+        if project_id is not None and registered_project != project_id:
+            continue
+        if not isinstance(assets, Mapping):
+            continue
+        entry = assets.get(asset_id)
+        if isinstance(entry, Mapping):
+            matches.append((root / _safe_segment(registered_project), entry))
+    return matches
+
+
+def store_asset_upload(
+    project_id: str,
+    asset_id: str,
+    content: bytes,
+    filename: str,
+    media_type: str | None = None,
+    asset_type: str | None = None,
+) -> Path:
+    """Persist a browser upload and index it for backend-only media resolution."""
+
+    if not isinstance(project_id, str) or not project_id.strip():
+        raise ValueError("project ID must be a non-empty string")
+    if not isinstance(asset_id, str) or not asset_id.strip():
+        raise ValueError("asset ID must be a non-empty string")
+    if not isinstance(content, bytes):
+        raise TypeError("uploaded asset content must be bytes")
+
+    root = Path(ASSET_UPLOAD_ROOT)
+    project_dir = root / _safe_segment(project_id)
+    project_dir.mkdir(parents=True, exist_ok=True)
+    safe_filename = re.sub(r"[^A-Za-z0-9._ -]+", "_", Path(filename).name).strip(" .") or "asset"
+    destination = project_dir / f"{uuid.uuid4().hex}_{safe_filename}"
+    destination.write_bytes(content)
+    resolved_type = (
+        media_type or mimetypes.guess_type(destination.name)[0] or "application/octet-stream"
+    ).split(";", 1)[0].strip().lower()
+    entry = {
+        "id": asset_id,
+        "type": asset_type or _family(resolved_type) or "reference",
+        "src": destination.name,
+        "media_type": resolved_type,
+    }
+
+    index = _read_upload_index()
+    projects = dict(index["projects"])  # type: ignore[arg-type]
+    existing = projects.get(project_id, {})
+    project_entries = dict(existing) if isinstance(existing, Mapping) else {}
+    project_entries[asset_id] = entry
+    projects[project_id] = project_entries
+    index_path = _upload_index_path()
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = index_path.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"projects": projects}), encoding="utf-8")
+    os.replace(temporary, index_path)
+    return destination
 
 
 def _media_type(entry: Mapping[str, Any], path: Path) -> str:
@@ -245,4 +390,4 @@ def resolve_media_inputs(
     return resolved
 
 
-__all__ = ["resolve_media_inputs"]
+__all__ = ["resolve_media_inputs", "store_asset_upload"]

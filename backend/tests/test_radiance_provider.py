@@ -277,6 +277,117 @@ async def test_video_multipart_uses_ordered_resolved_asset_ids(
     assert events[0].job_id == "video-1"
 
 
+def test_browser_persisted_static_url_asset_is_resolved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from services.radiance import media
+    from services.radiance.media import resolve_media_inputs
+
+    project = tmp_path / "browser-project"
+    assets = project / "assets"
+    assets.mkdir(parents=True)
+    (assets / "current.png").write_bytes(b"current browser asset")
+    (project / ".vloproject").mkdir()
+    (project / ".vloproject" / "assets.json").write_text(
+        json.dumps(
+            {
+                "assets": {
+                    "browser-asset": {
+                        "id": "browser-asset",
+                        "type": "image",
+                        "src": "http://localhost:6332/static/browser-project/assets/current.png",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(media, "PROJECTS_ROOT", tmp_path)
+
+    resolved = resolve_media_inputs([RadianceAssetReference("browser-asset")])
+
+    assert resolved[0].path == (assets / "current.png").resolve()
+
+
+def test_current_index_wins_over_dual_legacy_layout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from services.radiance import media
+    from services.radiance.media import resolve_media_inputs
+
+    project = tmp_path / "dual-project"
+    assets = project / "assets"
+    assets.mkdir(parents=True)
+    (assets / "legacy.png").write_bytes(b"legacy")
+    (assets / "current.png").write_bytes(b"current")
+    (project / "project.json").write_text(
+        json.dumps(
+            {
+                "assets": {
+                    "shared": {"id": "shared", "type": "image", "src": "assets/legacy.png"}
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (project / ".vloproject").mkdir()
+    (project / ".vloproject" / "assets.json").write_text(
+        json.dumps(
+            {
+                "assets": {
+                    "shared": {"id": "shared", "type": "image", "src": "assets/current.png"}
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(media, "PROJECTS_ROOT", tmp_path)
+
+    resolved = resolve_media_inputs([RadianceAssetReference("shared")])
+
+    assert resolved[0].path == (assets / "current.png").resolve()
+
+
+def test_explicit_backend_asset_upload_is_resolvable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from services.radiance import media
+    from services.radiance.media import resolve_media_inputs, store_asset_upload
+
+    monkeypatch.setattr(media, "ASSET_UPLOAD_ROOT", tmp_path / "uploads")
+    uploaded = store_asset_upload(
+        "project", "uploaded-asset", b"uploaded image", "pixel.png", "image/png", "image"
+    )
+
+    resolved = resolve_media_inputs(
+        [RadianceAssetReference("uploaded-asset")], project_id="project"
+    )
+
+    assert resolved[0].path == uploaded.resolve()
+    assert resolved[0].media_type == "image/png"
+
+
+@pytest.mark.anyio
+async def test_model_load_status_is_scoped_to_model() -> None:
+    from routers.radiance import _manifest_payload
+    from services.radiance.provider import RadianceProvider
+    from services.radiance.types import RadianceCapabilityManifest
+
+    class FakeClient:
+        async def load_model(self, model: str) -> dict[str, object]:
+            return {"model": model}
+
+    provider = RadianceProvider(client=FakeClient())  # type: ignore[arg-type]
+    await provider.load_model("model-a")
+    await provider.load_model("model-b")
+
+    assert provider.last_model_load["model-a"]["model"] == "model-a"
+    payload_a = _manifest_payload(RadianceCapabilityManifest(model="model-a"), provider)
+    payload_b = _manifest_payload(RadianceCapabilityManifest(model="model-b"), provider)
+    assert payload_a["model_load"]["model"] == "model-a"
+    assert payload_b["model_load"]["model"] == "model-b"
+
+
 @pytest.mark.anyio
 async def test_cancel_accepts_a_radiance_job_id() -> None:
     from services.radiance.provider import RadianceProvider

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -12,6 +12,7 @@ from services.generation_delivery.service import (
     get_backend_instance_id,
     provider_neutral_delivery_service,
 )
+from services.radiance.media import store_asset_upload
 from services.radiance.provider import (
     RadianceDeliveryEvent,
     get_radiance_provider,
@@ -39,7 +40,7 @@ class RadianceGenerateInput(BaseModel):
     operation: str = "image"
     parameters: dict[str, object] = Field(default_factory=dict)
     references: list[RadianceReferenceInput] = Field(default_factory=list)
-    project_id: str | None = Field(default=None, alias="projectId")
+    project_id: str = Field(alias="projectId", min_length=1)
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -73,15 +74,38 @@ def _error_response(exc: Exception) -> HTTPException:
 
 def _manifest_payload(manifest, provider) -> dict[str, object]:
     payload = serialize_capability_manifest(manifest)
-    load_status = getattr(provider, "last_model_load", None)
-    if load_status:
-        payload["model_load"] = load_status
+    statuses = getattr(provider, "last_model_load", {})
+    if isinstance(statuses, Mapping):
+        load_status = statuses.get(manifest.model)
+        if isinstance(load_status, Mapping):
+            status_payload = dict(load_status)
+            status_payload["model"] = manifest.model
+            payload["model_load"] = status_payload
     return payload
 
 
 async def _event_stream(events: list[RadianceDeliveryEvent]) -> AsyncIterator[str]:
     for event in events:
         yield f"event: {event.event}\ndata: {json.dumps(event.to_dict(), separators=(',', ':'))}\n\n"
+
+
+@router.post("/assets/upload")
+async def upload_radiance_asset(
+    projectId: str = Form(...),
+    assetId: str = Form(...),
+    file: UploadFile = File(...),
+):
+    try:
+        store_asset_upload(
+            projectId,
+            assetId,
+            await file.read(),
+            file.filename or "asset",
+            file.content_type,
+        )
+        return {"project_id": projectId, "asset_id": assetId, "uploaded": True}
+    except Exception as exc:
+        raise _error_response(exc) from exc
 
 
 @router.get("/models")

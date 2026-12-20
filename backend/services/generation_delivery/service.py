@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 # One identity per backend process. Radiance job snapshots and the delivery
 # WebSocket handshake use the same value so clients can detect a restart.
 BACKEND_INSTANCE_ID = uuid.uuid4().hex
+_UNSCOPED_DELIVERY_PROJECT = "__unscoped__"
 
 
 def get_backend_instance_id() -> str:
@@ -1714,22 +1715,21 @@ class GenerationHoldingService:
             payload = dict(event)
         else:
             raise TypeError("provider delivery events must be mappings or event objects")
+
+        # Project-less callers get an explicit reserved scope rather than an
+        # accidental broadcast to every project's WebSocket consumers.
+        scoped_project_id = project_id or _UNSCOPED_DELIVERY_PROJECT
+        payload["project_id"] = scoped_project_id
         generation_id = payload.get("generation_id")
         if isinstance(generation_id, str) and generation_id:
-            self._provider_events[generation_id] = payload
-        message = {"type": "radiance_event", "data": payload}
-        if project_id is not None:
-            await self._broadcast_payload(project_id, message)
-            return payload
-
-        async with self._lock:
-            consumers = [
-                consumer
-                for project_consumers in self._project_consumers.values()
-                for consumer in project_consumers
-            ]
-        for consumer in consumers:
-            await self._send_payload(consumer, message)
+            event_key = f"{scoped_project_id}:{generation_id}"
+            self._provider_events[event_key] = payload
+        message = {
+            "type": "radiance_event",
+            "data": payload,
+            "project_id": scoped_project_id,
+        }
+        await self._broadcast_payload(scoped_project_id, message)
         return payload
 
     def provider_event_snapshot(self) -> list[dict[str, Any]]:

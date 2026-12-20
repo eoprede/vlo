@@ -92,7 +92,7 @@ def test_generate_and_video_routes_return_normalized_events(radiance_app) -> Non
 
     image = client.post(
         "/radiance/generate",
-        json={"model": "model", "prompt": "hello", "operation": "image"},
+        json={"model": "model", "prompt": "hello", "operation": "image", "projectId": "project-1"},
     )
     assert image.status_code == 200
     assert image.json()["events"][0]["status"] == "completed"
@@ -100,11 +100,46 @@ def test_generate_and_video_routes_return_normalized_events(radiance_app) -> Non
 
     video = client.post(
         "/radiance/generate",
-        json={"model": "model", "prompt": "hello", "operation": "video"},
+        json={"model": "model", "prompt": "hello", "operation": "video", "projectId": "project-1"},
     )
     assert video.status_code == 200
     assert video.json()["job_id"] == "video-1"
     assert provider.requests[1][0].operation == "video"
+
+
+def test_asset_upload_route_supports_browser_persisted_assets(
+    radiance_app, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from services.radiance import media
+    from services.radiance.requests import RadianceAssetReference
+
+    app, _provider = radiance_app
+    monkeypatch.setattr(media, "ASSET_UPLOAD_ROOT", tmp_path / "uploads")
+    client = TestClient(app)
+
+    response = client.post(
+        "/radiance/assets/upload",
+        data={"projectId": "project-1", "assetId": "browser-asset"},
+        files={"file": ("pixel.png", b"browser image", "image/png")},
+    )
+
+    assert response.status_code == 200
+    resolved = media.resolve_media_inputs(
+        [RadianceAssetReference("browser-asset")], project_id="project-1"
+    )
+    assert resolved[0].path.read_bytes() == b"browser image"
+
+
+def test_generate_requires_a_project_id(radiance_app) -> None:
+    app, _provider = radiance_app
+    client = TestClient(app)
+
+    response = client.post(
+        "/radiance/generate",
+        json={"model": "model", "prompt": "hello", "operation": "image"},
+    )
+
+    assert response.status_code == 422
 
 
 def test_jobs_and_cancel_routes_expose_backend_identity(radiance_app) -> None:
@@ -156,3 +191,39 @@ async def test_provider_neutral_delivery_service_publishes_event_log(
     await service.publish_event(event, "project-1")
 
     assert service.snapshot()[0]["generation_id"] == "generation-1"
+
+
+@pytest.mark.anyio
+async def test_provider_events_are_isolated_by_project(tmp_path: Path) -> None:
+    from services.generation_delivery.service import GenerationHoldingService, _ProjectConsumer
+
+    class FakeSocket:
+        def __init__(self) -> None:
+            self.sent_payloads = []
+
+        async def send_json(self, payload) -> None:
+            self.sent_payloads.append(payload)
+
+    service = GenerationHoldingService(root=tmp_path / "holding")
+    first_socket = FakeSocket()
+    second_socket = FakeSocket()
+    await service._register_consumer(_ProjectConsumer("project-a", first_socket))  # type: ignore[arg-type]
+    await service._register_consumer(_ProjectConsumer("project-b", second_socket))  # type: ignore[arg-type]
+    first_socket.sent_payloads.clear()
+    second_socket.sent_payloads.clear()
+    event = RadianceDeliveryEvent(generation_id="generation-1", status="running")
+
+    await service.publish_provider_event(event)
+
+    assert first_socket.sent_payloads == []
+    assert second_socket.sent_payloads == []
+
+    await service.publish_provider_event(event, "project-a")
+
+    first_events = [
+        payload for payload in first_socket.sent_payloads if payload["type"] == "radiance_event"
+    ]
+    assert len(first_events) == 1
+    assert first_events[0]["data"]["project_id"] == "project-a"
+    assert first_events[0]["project_id"] == "project-a"
+    assert second_socket.sent_payloads == []

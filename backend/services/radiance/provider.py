@@ -207,7 +207,7 @@ class RadianceProvider:
         self._owns_client = client is None
         self._jobs: dict[str, dict[str, Any]] = {}
         self._cancelled_generation_ids: set[str] = set()
-        self.last_model_load: dict[str, object] = {}
+        self.last_model_load: dict[str, dict[str, object]] = {}
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -223,45 +223,56 @@ class RadianceProvider:
             invalidate_capability_manifest(model)
         return await self.client.get_capabilities(model)
 
+    def _record_model_load(
+        self, model: str, status: dict[str, object]
+    ) -> dict[str, object]:
+        payload = {"model": model, **status}
+        self.last_model_load[model] = payload
+        return payload
+
     async def load_model(self, model: str) -> dict[str, object]:
         """Use Radiance's optional admin load operation without hiding auth errors."""
 
         load = getattr(self.client, "load_model", None)
         if load is None:
-            self.last_model_load = {
-                "available": False,
-                "authorized": False,
-                "status": "unavailable",
-            }
-            return self.last_model_load
+            return self._record_model_load(
+                model,
+                {"available": False, "authorized": False, "status": "unavailable"},
+            )
         try:
             response = await load(model)
         except httpx.HTTPStatusError as exc:
             status_code = exc.response.status_code
             if status_code in {401, 403}:
-                self.last_model_load = {
-                    "available": True,
-                    "authorized": False,
-                    "status": "unauthorized",
-                    "status_code": status_code,
-                }
-                return self.last_model_load
+                return self._record_model_load(
+                    model,
+                    {
+                        "available": True,
+                        "authorized": False,
+                        "status": "unauthorized",
+                        "status_code": status_code,
+                    },
+                )
             if status_code == 404:
-                self.last_model_load = {
-                    "available": False,
-                    "authorized": True,
-                    "status": "unavailable",
-                    "status_code": status_code,
-                }
-                return self.last_model_load
+                return self._record_model_load(
+                    model,
+                    {
+                        "available": False,
+                        "authorized": True,
+                        "status": "unavailable",
+                        "status_code": status_code,
+                    },
+                )
             raise
-        self.last_model_load = {
-            "available": True,
-            "authorized": True,
-            "status": "loaded",
-            "response": response,
-        }
-        return self.last_model_load
+        return self._record_model_load(
+            model,
+            {
+                "available": True,
+                "authorized": True,
+                "status": "loaded",
+                "response": response,
+            },
+        )
 
     async def refresh_capabilities(
         self, model: str, *, load_model: bool = False
@@ -270,7 +281,7 @@ class RadianceProvider:
         # a refresh never implicitly loads a cold model, and a load never
         # reuses a stale manifest.
         invalidate_capability_manifest(model)
-        self.last_model_load = {}
+        self.last_model_load.pop(model, None)
         if load_model:
             await self.load_model(model)
         invalidate_capability_manifest(model)
