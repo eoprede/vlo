@@ -230,6 +230,8 @@
 /frontend/src/features/generation/components/RadianceGenerationPanel.tsx extension-surface=adapter
 /frontend/src/features/generation/components/ReferenceAssetPicker.tsx extension-surface=adapter
 /frontend/src/features/generation/hooks/useRadianceGeneration.ts extension-surface=adapter
+/frontend/src/features/generation/pipeline/postprocessors/importAssets.ts extension-surface=adapter
+/frontend/src/features/generation/store/jobStoreState.ts extension-surface=adapter
 /frontend/src/features/generation/services/radianceBackendApi.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/types.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/index.ts extension-surface=adapter

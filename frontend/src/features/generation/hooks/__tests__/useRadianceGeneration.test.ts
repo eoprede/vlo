@@ -514,6 +514,39 @@ describe("useRadianceGeneration", () => {
     });
   });
 
+  it("retains the generation manifest for asset provenance", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    const radianceManifest = {
+      generation_id: "generation-manifest",
+      provider: "radiance",
+      model: "model-a",
+      submitted_parameters: { seed: 123 },
+      overridden_parameters: { seed: 0 },
+      resolved_parameters: { steps: 7 },
+      reference_asset_ids: ["asset-b", "asset-a"],
+      capability_manifest_version: "capabilities-3",
+    };
+
+    act(() =>
+      socket.emit({
+        type: "radiance_event",
+        data: {
+          generation_id: "generation-manifest",
+          status: "succeeded",
+          data: { manifest: radianceManifest },
+        },
+      }),
+    );
+
+    await waitFor(() => {
+      const job = result.current.jobs.find(
+        (candidate) => candidate.generationId === "generation-manifest",
+      );
+      expect(job?.manifest).toEqual(radianceManifest);
+    });
+  });
+
   it("consumes normalized VLO delivery updates", async () => {
     const socket = makeSocket();
     const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));

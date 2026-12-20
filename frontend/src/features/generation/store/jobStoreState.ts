@@ -30,7 +30,11 @@ export function buildJobStoreState(
           );
 
       const { addLocalAsset } = await import("../../userAssets");
-      await addLocalAsset(file);
+      if (job.generationMetadata) {
+        await addLocalAsset(file, job.generationMetadata);
+      } else {
+        await addLocalAsset(file);
+      }
     },
 
     clearJob: (jobId) =>

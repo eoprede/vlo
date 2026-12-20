@@ -766,3 +766,66 @@ async def test_image_download_errors_have_explicit_terminal_states(
 
     assert job["status"] == expected
     assert list((tmp_path / "radiance" / "outputs").glob("*.png")) == []
+
+
+@pytest.mark.anyio
+async def test_final_delivery_event_carries_complete_generation_manifest(
+    tmp_path: Path,
+) -> None:
+    from services.radiance.jobs import GenerationQueue
+    from services.radiance.requests import RadianceAssetReference, RadianceVideoJob
+
+    provider = _FakeProvider(
+        video_jobs=[
+            RadianceVideoJob(
+                "video-1",
+                "running",
+                0.5,
+                raw={"model_revision": "revision-9", "resolved_parameters": {"steps": 7}},
+            ),
+            RadianceVideoJob("video-1", "completed", 1.0),
+        ]
+    )
+    queue = GenerationQueue(
+        provider,  # type: ignore[arg-type]
+        output_dir=tmp_path / "outputs",
+        manifest_dir=tmp_path / "manifests",
+        poll_interval=0,
+    )
+    events = []
+
+    async def collect(event) -> None:
+        events.append(event)
+
+    queue.add_listener(collect)
+    generation_id = queue.enqueue(
+        RadianceGenerationRequest(
+            model="model",
+            prompt="prompt",
+            operation="video",
+            parameters={"seed": 123, "steps": 20},
+            references=(
+                RadianceAssetReference("asset-b", "reference"),
+                RadianceAssetReference("asset-a", "keyframe", "last"),
+            ),
+        ),
+        overridden_parameters={"seed": 0},
+        capability_manifest_version="capabilities-3",
+        client_submission_id="submission-1",
+    )
+    await _wait_for_queue(queue)
+
+    terminal_events = [event for event in events if event.status == "succeeded"]
+    assert len(terminal_events) == 1
+    manifest = terminal_events[0].data.get("manifest")
+    assert isinstance(manifest, dict)
+    assert manifest["submitted_parameters"] == {"seed": 123, "steps": 20}
+    assert manifest["overridden_parameters"] == {"seed": 0}
+    assert manifest["resolved_parameters"] == {"steps": 7}
+    assert manifest["model_revision"] == "revision-9"
+    assert manifest["reference_asset_ids"] == ["asset-b", "asset-a"]
+    assert manifest["capability_manifest_version"] == "capabilities-3"
+    assert manifest["client_submission_id"] == "submission-1"
+    assert manifest["output_filename"] == f"{generation_id}.mp4"
+    assert manifest["media_metadata"]["filename"] == f"{generation_id}.mp4"
+    assert manifest["media_metadata"]["mime_type"] == "video/mp4"

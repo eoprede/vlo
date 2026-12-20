@@ -1,3 +1,5 @@
+import type { RadianceGenerationManifest } from "../../../types/Asset";
+
 export type RadianceOperation = "image" | "edit" | "video";
 export type RadianceMediaKind =
   | "reference"
@@ -94,6 +96,8 @@ export interface RadianceGenerationJob {
   createdAt: number;
   updatedAt: number;
   outputs: RadianceOutput[];
+  /** Complete provider provenance delivered with the generation event. */
+  manifest?: RadianceGenerationManifest;
 }
 
 export interface RadianceQueueSnapshot {

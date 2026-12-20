@@ -101,6 +101,33 @@ describe("buildJobStoreState", () => {
     expect(mocks.addLocalAsset).toHaveBeenCalledWith(file);
   });
 
+  it("passes Radiance provenance when importing a selected output", async () => {
+    const output = {
+      filename: "result.mp4",
+      subfolder: "",
+      type: "radiance",
+      viewUrl: "/radiance/output/result.mp4",
+    };
+    const file = new File(["video"], "result.mp4");
+    const generationMetadata = {
+      source: "generated",
+      workflowName: "",
+      inputs: [],
+      radianceManifest: { generation_id: "generation-1", model: "model-a" },
+    };
+    mocks.fetchRadianceOutputAsFile.mockResolvedValue(file);
+    const get = vi.fn(() => ({
+      jobs: new Map([
+        ["job-1", { provider: "radiance", outputs: [output], generationMetadata }],
+      ]),
+    }));
+    const state = buildJobStoreState(vi.fn(), get as never);
+
+    await state.importOutput("job-1", 0);
+
+    expect(mocks.addLocalAsset).toHaveBeenCalledWith(file, generationMetadata);
+  });
+
   it("clears jobs through the shared mutation helper", () => {
     const set = vi.fn((updater) => updater({ jobs: new Map() }));
     mocks.clearJobEntry.mockReturnValue({ jobs: new Map() });

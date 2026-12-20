@@ -1,4 +1,9 @@
-import type { AssetFamily, CreationMetadata } from "../../../../types/Asset";
+import type {
+  AssetFamily,
+  CreationMetadata,
+  GeneratedCreationMetadata,
+  RadianceGenerationManifest,
+} from "../../../../types/Asset";
 import { isAssetFamilyCompatibilityComplete } from "../../../../shared/utils/assetFamilies";
 import { getOutputMediaKindFromFile } from "../../constants/mediaKinds";
 import type { FrontendPostprocessContext, Processor } from "../types";
@@ -9,6 +14,100 @@ import {
 } from "../../utils/familyAssignment";
 
 const pendingAutoFamilies = new Map<string, AssetFamily>();
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function outputManifest(output: unknown): RadianceGenerationManifest | undefined {
+  if (!isRecord(output)) return undefined;
+  for (const key of ["radiance_manifest", "generation_manifest", "manifest"]) {
+    const candidate = output[key];
+    if (!isRecord(candidate)) continue;
+    // Some provider payloads use `manifest` for capabilities rather than the
+    // generation provenance. Only accept it when it has a generation identity.
+    if (
+      key === "manifest" &&
+      typeof candidate.generation_id !== "string" &&
+      !isRecord(candidate.submitted_parameters)
+    ) {
+      continue;
+    }
+    return candidate as RadianceGenerationManifest;
+  }
+  return undefined;
+}
+
+function manifestForOutput(
+  ctx: FrontendPostprocessContext,
+  file: File,
+): RadianceGenerationManifest | undefined {
+  if (ctx.generationMetadata.radianceManifest) {
+    return ctx.generationMetadata.radianceManifest;
+  }
+  for (const fetched of ctx.fetchedFiles) {
+    if (fetched.file === file) {
+      const manifest = outputManifest(fetched.output);
+      if (manifest) return manifest;
+    }
+  }
+  for (const output of ctx.outputs) {
+    if (output.filename === file.name) {
+      const manifest = outputManifest(output);
+      if (manifest) return manifest;
+    }
+  }
+  return undefined;
+}
+
+function withOutputMetadata(
+  manifest: RadianceGenerationManifest,
+  file: File,
+): RadianceGenerationManifest {
+  const next = structuredClone(manifest);
+  const mediaMetadata = isRecord(next.media_metadata)
+    ? { ...next.media_metadata }
+    : {};
+  mediaMetadata.filename = file.name;
+  mediaMetadata.mime_type =
+    file.type ||
+    (typeof mediaMetadata.mime_type === "string"
+      ? mediaMetadata.mime_type
+      : "application/octet-stream");
+  mediaMetadata.size_bytes = file.size;
+  next.output_filename = file.name;
+  next.media_metadata = mediaMetadata;
+  return next;
+}
+
+/**
+ * Radiance assets are not ComfyUI workflow replays. Keep the provider manifest
+ * as the source of provenance while removing the legacy replay payload from
+ * the metadata passed to the asset store.
+ */
+function radianceCreationMetadata(
+  ctx: FrontendPostprocessContext,
+  file: File,
+): GeneratedCreationMetadata | undefined {
+  const manifest = manifestForOutput(ctx, file);
+  if (!manifest) return undefined;
+
+  const {
+    comfyuiPrompt: _comfyuiPrompt,
+    comfyuiWorkflow: _comfyuiWorkflow,
+    generatedInEditor: _generatedInEditor,
+    replayPayloadInSidecar: _replayPayloadInSidecar,
+    replayState: _replayState,
+    workflowSourceId: _workflowSourceId,
+    ...metadata
+  } = ctx.generationMetadata;
+  return {
+    ...metadata,
+    workflowName: "",
+    inputs: [],
+    radianceManifest: withOutputMetadata(manifest, file),
+  };
+}
 
 function getRawImportFiles(ctx: FrontendPostprocessContext): File[] {
   const fetchedFiles = ctx.fetchedFiles.map(({ file }) => file);
@@ -135,16 +234,18 @@ async function ingestGeneratedAsset(
   }
 
   const { addLocalAssetWithFamily } = await import("../../../userAssets");
+  const creationMetadata =
+    radianceCreationMetadata(ctx, file) ?? ctx.generationMetadata;
 
   const asset =
     family
       ? await addLocalAssetWithFamily(
           file,
-          ctx.generationMetadata,
+          creationMetadata,
           family,
           compatibility,
         )
-      : await addLocalAsset(file, ctx.generationMetadata);
+      : await addLocalAsset(file, creationMetadata);
 
   if (asset && family) {
     const updatedFamily: AssetFamily = {

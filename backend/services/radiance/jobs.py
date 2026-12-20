@@ -733,24 +733,27 @@ class GenerationQueue:
                 entry.manifest.resolved_parameters = MappingProxyType(
                     {**dict(entry.manifest.resolved_parameters), **resolved}
                 )
+            revision = self._model_revision(event.data)
+            if revision is not None and entry.manifest.model_revision is None:
+                entry.manifest.model_revision = revision
         if event_status in {"completed", "succeeded"} and entry.request.operation != "video":
             entry.completed_events.append(event)
         self._persist_state()
         # Forward the same terminal state that is retained internally.  This
         # prevents a late provider event from reopening an SSE response or a
-        # frontend job after shutdown has already settled it.
+        # frontend job after shutdown has already settled it.  Include the
+        # manifest after all event-driven provenance and output updates so the
+        # browser can persist the exact values used for the delivered asset.
         event_name = event.event if status == event.status else status
-        delivery_event = event
-        if status != event.status or event_name != event.event:
-            delivery_event = RadianceDeliveryEvent(
-                generation_id=event.generation_id,
-                status=status,
-                event=event_name,
-                data=event.data,
-                job_id=event.job_id,
-                progress=event.progress,
-                error=event.error,
-            )
+        delivery_event = RadianceDeliveryEvent(
+            generation_id=event.generation_id,
+            status=status,
+            event=event_name,
+            data={**event.data, "manifest": entry.manifest.to_dict()},
+            job_id=event.job_id,
+            progress=event.progress,
+            error=event.error,
+        )
         callbacks = ([entry.on_event] if entry.on_event is not None else []) + list(self._listeners)
         for callback in callbacks:
             try:
@@ -771,6 +774,30 @@ class GenerationQueue:
         if isinstance(nested, Mapping):
             return GenerationQueue._resolved_parameters(nested)
         return {}
+
+    @staticmethod
+    def _model_revision(data: Mapping[str, object]) -> str | None:
+        """Read a revision only when Radiance actually reports one."""
+
+        for key in (
+            "model_revision",
+            "modelRevision",
+            "revision",
+            "server_version",
+            "serverVersion",
+        ):
+            value = data.get(key)
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, (str, int)) and str(value).strip():
+                return str(value)
+        for key in ("job", "model", "data"):
+            nested = data.get(key)
+            if isinstance(nested, Mapping):
+                revision = GenerationQueue._model_revision(nested)
+                if revision is not None:
+                    return revision
+        return None
 
     async def _handle_provider_event(
         self, entry: _QueueEntry, event: RadianceDeliveryEvent

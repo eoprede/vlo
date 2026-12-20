@@ -17,7 +17,10 @@ import {
   ADJUSTMENT_DEPTH_ALL,
   ADJUSTMENT_RETIMING_RIPPLE,
 } from "../../../types/TimelineTypes";
-import type { CreationMetadata } from "../../../types/Asset";
+import type {
+  CreationMetadata,
+  GeneratedCreationMetadata,
+} from "../../../types/Asset";
 
 vi.mock("../services/FileSystemService", () => ({
   fileSystemService: {
@@ -1759,5 +1762,70 @@ describe("ProjectPersistenceService", () => {
         projectPersistenceService.updateExtensionStorageNamespace("example.a", {}),
       ).rejects.toBeInstanceOf(ProjectSchemaVersionError);
     });
+  });
+
+  it("round-trips Radiance provenance through project save, close, and reopen", async () => {
+    await projectPersistenceService.initializeProjectDocuments({
+      id: "radiance-project",
+      title: "Radiance Project",
+      createdAt: 1,
+      config: {},
+    });
+    const radianceManifest = {
+      generation_id: "generation-radiance",
+      provider: "radiance",
+      model: "model-a",
+      model_revision: "revision-9",
+      prompt: "a lighthouse",
+      operation: "video",
+      submitted_parameters: { seed: 123, steps: 20 },
+      overridden_parameters: { seed: 0, enabled: false },
+      resolved_parameters: { steps: 7 },
+      reference_asset_ids: ["asset-b", "asset-a"],
+      capability_manifest_version: "capabilities-3",
+      output_filename: "result.mp4",
+      media_metadata: {
+        filename: "result.mp4",
+        mime_type: "video/mp4",
+        size_bytes: 6,
+      },
+    };
+    const creationMetadata = {
+      source: "generated",
+      workflowName: "",
+      inputs: [],
+      radianceManifest,
+    } as CreationMetadata;
+
+    await projectPersistenceService.persistAssetEntry({
+      id: "radiance-asset",
+      hash: "hash-radiance",
+      name: "result.mp4",
+      type: "video",
+      src: "result.mp4",
+      createdAt: 1,
+      creationMetadata,
+    });
+
+    const persistedIndex = JSON.parse(
+      files.get(".vloproject/assets.json") ?? "{}",
+    );
+    const metadataRef = persistedIndex.assets["radiance-asset"].metadataRef;
+    expect(metadataRef).toBe("asset-metadata/radiance-asset.json");
+
+    // Closing and reopening must read the sidecar, not the lightweight index.
+    projectPersistenceService.resetCaches();
+    const reopened = await projectPersistenceService.loadOrMigrateProject();
+    expect(
+      reopened.assetIndex?.assets["radiance-asset"]?.metadataRef,
+    ).toBe(metadataRef);
+    const reopenedMetadata = await projectPersistenceService.readAssetMetadata(
+      "radiance-asset",
+      metadataRef,
+    );
+    expect(
+      (reopenedMetadata?.creationMetadata as GeneratedCreationMetadata | undefined)
+        ?.radianceManifest,
+    ).toEqual(radianceManifest);
   });
 });

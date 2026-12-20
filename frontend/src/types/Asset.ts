@@ -143,6 +143,38 @@ export type MaskCropMetadata =
       scale: number;
     };
 
+/**
+ * Provider-owned generation provenance persisted with a Radiance asset.
+ * The wire fields intentionally mirror the backend manifest so serialization
+ * does not merge submitted, overridden, and resolved values.
+ */
+export interface RadianceGenerationManifest {
+  generation_id?: string;
+  provider?: string;
+  model?: string;
+  model_revision?: string | null;
+  prompt?: string;
+  operation?: string;
+  submitted_parameters?: Record<string, unknown>;
+  overridden_parameters?: Record<string, unknown>;
+  resolved_parameters?: Record<string, unknown>;
+  seed?: unknown;
+  reference_asset_ids?: string[];
+  lora_selections?: Record<string, unknown>;
+  lora_weights?: Record<string, unknown>;
+  radiance_job_id?: string | null;
+  job_id?: string | null;
+  client_submission_id?: string | null;
+  capability_manifest_version?: number | string | null;
+  generated_at?: number;
+  generation_timestamp?: number;
+  output_filename?: string | null;
+  media_metadata?: Record<string, unknown>;
+  project_id?: string | null;
+  status?: string;
+  [key: string]: unknown;
+}
+
 export interface GeneratedCreationMetadata {
   source: "generated";
   workflowName: string;
@@ -165,6 +197,8 @@ export interface GeneratedCreationMetadata {
    * {@link generationMaskGrow} from it.
    */
   sampledMaskGrow?: number;
+  /** Radiance's complete generation manifest, retained independently of ComfyUI replay data. */
+  radianceManifest?: RadianceGenerationManifest;
   /** The ComfyUI API prompt (node_id → {class_type, inputs}) that was executed. */
   comfyuiPrompt?: Record<string, unknown>;
   /** The authored ComfyUI visual workflow graph (LiteGraph format) used for editing/replay. */

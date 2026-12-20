@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_BASE_URL } from "../../../config";
-import type { Asset } from "../../../types/Asset";
+import type { Asset, RadianceGenerationManifest } from "../../../types/Asset";
 import { useProjectStore } from "../../project";
 import { useAssetStore } from "../../userAssets";
 import { useGenerationStore } from "../useGenerationStore";
@@ -292,6 +292,28 @@ function jobBelongsToProject(value: unknown, projectId: string | null): boolean 
   return jobProjectId(value) === projectId;
 }
 
+function generationManifestFromUnknown(
+  value: Record<string, unknown>,
+): RadianceGenerationManifest | undefined {
+  for (const key of [
+    "manifest",
+    "generation_manifest",
+    "generationManifest",
+    "radiance_manifest",
+  ]) {
+    const candidate = value[key];
+    if (!isRecord(candidate)) continue;
+    if (
+      typeof candidate.generation_id !== "string" &&
+      !isRecord(candidate.submitted_parameters)
+    ) {
+      continue;
+    }
+    return candidate as RadianceGenerationManifest;
+  }
+  return undefined;
+}
+
 function jobFromUnknown(
   value: unknown,
   existing: RadianceGenerationJob | undefined,
@@ -303,6 +325,7 @@ function jobFromUnknown(
   if (typeof generationId !== "string" || generationId.length === 0) return null;
   const data = isRecord(value.data) ? value.data : {};
   const source = { ...data, ...value };
+  const manifest = generationManifestFromUnknown(source);
   const now = Date.now();
   const status = normalizeStatus(source.status ?? source.state);
   const jobIdValue = source.job_id ?? source.radiance_job_id ?? source.jobId;
@@ -342,6 +365,7 @@ function jobFromUnknown(
     createdAt,
     updatedAt,
     outputs,
+    manifest: manifest ?? existing?.manifest,
   };
   return job;
 }
@@ -452,6 +476,16 @@ function toGenerationJob(job: RadianceGenerationJob): GenerationJob {
     generationId: job.generationId,
     operation: job.operation,
     model: job.model,
+    ...(job.manifest
+      ? {
+          generationMetadata: {
+            source: "generated" as const,
+            workflowName: "",
+            inputs: [],
+            radianceManifest: job.manifest,
+          },
+        }
+      : {}),
   };
 }
 

@@ -437,6 +437,7 @@ function shouldSplitCreationMetadata(
   return (
     Boolean(
       generated.replayState ||
+        generated.radianceManifest ||
         generated.comfyuiPrompt ||
         generated.comfyuiWorkflow,
     ) ||
@@ -509,6 +510,7 @@ function toLightweightCreationMetadata(
   );
   const lightweight = { ...metadata };
   delete lightweight.replayState;
+  delete lightweight.radianceManifest;
   delete lightweight.comfyuiPrompt;
   delete lightweight.comfyuiWorkflow;
   lightweight.inputs = metadata.inputs.map(toLightweightCreationInput);
