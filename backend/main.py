@@ -59,7 +59,7 @@ from services.ai_models.health import app_status_providers
 from services.model_registry import is_comfyui_model_downloads_enabled
 from services.gen_pipeline.prepared_media import sweep_prepared_media
 from services.generation_delivery import generation_holding_service
-from services.radiance.provider import close_radiance_provider
+from services.radiance.provider import close_radiance_provider, get_radiance_provider
 from services.model_work import get_model_work_coordinator
 from services.sam_audio import sam_audio_service
 
@@ -125,6 +125,9 @@ async def application_lifespan(application: FastAPI):
         if not await _try_restore_model_work_state():
             restore_retry = asyncio.create_task(_retry_model_work_restore_forever())
         await runtime.start(application)
+        # Loading the journal is not recovery: any unfinished request is
+        # explicitly interrupted and waits for a manual frontend restart.
+        get_radiance_provider().generation_queue.interrupt_unfinished()
         yield
     finally:
         if restore_retry is not None:

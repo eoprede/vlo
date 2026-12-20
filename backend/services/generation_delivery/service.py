@@ -1568,13 +1568,22 @@ class GenerationHoldingService:
             return file_path if file_path.is_file() else None
 
     async def attach_consumer(
-        self, project_id: str, websocket: WebSocket, *, handshake: bool = False
+        self,
+        project_id: str,
+        websocket: WebSocket,
+        *,
+        handshake: bool = False,
+        previous_instance_id: str | None = None,
     ) -> None:
         await self._ensure_loaded()
         consumer = _ProjectConsumer(project_id, websocket)
 
         await websocket.accept()
-        await self._register_consumer(consumer, handshake=handshake)
+        await self._register_consumer(
+            consumer,
+            handshake=handshake,
+            previous_instance_id=previous_instance_id,
+        )
 
         try:
             while True:
@@ -1658,8 +1667,19 @@ class GenerationHoldingService:
             pass
 
     async def _register_consumer(
-        self, consumer: _ProjectConsumer, *, handshake: bool = False
+        self,
+        consumer: _ProjectConsumer,
+        *,
+        handshake: bool = False,
+        previous_instance_id: str | None = None,
     ) -> None:
+        instance_changed = bool(
+            handshake
+            and previous_instance_id
+            and previous_instance_id != get_backend_instance_id()
+        )
+        if instance_changed:
+            await self.interrupt_provider_generations(consumer.project_id)
         async with self._lock:
             consumers = self._project_consumers.setdefault(consumer.project_id, [])
             consumers.append(consumer)
@@ -1685,7 +1705,12 @@ class GenerationHoldingService:
                 consumer,
                 {
                     "type": "handshake",
-                    "data": {"instance_id": instance_id, "instanceId": instance_id},
+                    "data": {
+                        "instance_id": instance_id,
+                        "instanceId": instance_id,
+                        "previous_instance_id": previous_instance_id,
+                        "instance_changed": instance_changed,
+                    },
                 },
             )
 
@@ -1699,6 +1724,11 @@ class GenerationHoldingService:
         }
         if handshake:
             snapshot_data["instance_id"] = get_backend_instance_id()
+            snapshot_data["provider_events"] = [
+                event
+                for event in self.provider_event_snapshot()
+                if event.get("project_id") == consumer.project_id
+            ]
         await self._send_payload(
             consumer,
             {"type": "snapshot", "data": snapshot_data},
@@ -1720,6 +1750,8 @@ class GenerationHoldingService:
         # accidental broadcast to every project's WebSocket consumers.
         scoped_project_id = project_id or _UNSCOPED_DELIVERY_PROJECT
         payload["project_id"] = scoped_project_id
+        payload.setdefault("instance_id", get_backend_instance_id())
+        payload.setdefault("instanceId", get_backend_instance_id())
         generation_id = payload.get("generation_id")
         if isinstance(generation_id, str) and generation_id:
             event_key = f"{scoped_project_id}:{generation_id}"
@@ -1734,6 +1766,48 @@ class GenerationHoldingService:
 
     def provider_event_snapshot(self) -> list[dict[str, Any]]:
         return [dict(event) for event in self._provider_events.values()]
+
+    async def interrupt_provider_generations(
+        self, project_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Mark retained unfinished provider events after a backend restart.
+
+        Terminal events are historical records and must not be rewritten.  The
+        method is deliberately event-based: the frontend uses the instance ID
+        handshake to know that these interrupted states belong to the new
+        backend process, while no Radiance request is automatically retried.
+        """
+
+        terminal = {
+            "succeeded",
+            "failed",
+            "cancelled",
+            "canceled",
+            "expired",
+            "output_unavailable",
+            "interrupted",
+        }
+        interrupted: list[dict[str, Any]] = []
+        for key, payload in list(self._provider_events.items()):
+            scope = str(payload.get("project_id", _UNSCOPED_DELIVERY_PROJECT))
+            if project_id is not None and scope != project_id:
+                continue
+            status = payload.get("status")
+            if not isinstance(status, str) or status.lower() in terminal:
+                continue
+            update = {
+                **payload,
+                "status": "interrupted",
+                "event": "interrupted",
+                "error": payload.get("error")
+                or "Backend restarted before generation completed",
+                "instance_id": get_backend_instance_id(),
+                "instanceId": get_backend_instance_id(),
+            }
+            self._provider_events[key] = update
+            await self.publish_provider_event(update, scope)
+            interrupted.append(update)
+        return interrupted
 
     async def _unregister_consumer(self, consumer: _ProjectConsumer) -> None:
         replacement: _ProjectConsumer | None = None

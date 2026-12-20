@@ -134,4 +134,14 @@ async def generation_delivery_websocket(ws: WebSocket):
         await ws.accept()
         await ws.close(code=1008, reason="projectId is required")
         return
-    await generation_holding_service.attach_consumer(project_id, ws, handshake=True)
+    previous_instance_id = (
+        ws.query_params.get("previousInstanceId")
+        or ws.query_params.get("previous_instance_id")
+        or ws.query_params.get("instanceId")
+    )
+    await generation_holding_service.attach_consumer(
+        project_id,
+        ws,
+        handshake=True,
+        previous_instance_id=previous_instance_id,
+    )

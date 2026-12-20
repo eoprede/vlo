@@ -191,7 +191,7 @@ EventCallback = Callable[[RadianceDeliveryEvent], Awaitable[None]]
 
 
 class RadianceProvider:
-    """Own the Radiance client and the small, non-durable job registry."""
+    """Own Radiance transport and its optional non-durable generation queue."""
 
     def __init__(
         self,
@@ -199,19 +199,74 @@ class RadianceProvider:
         *,
         base_url: str | None = None,
         api_key: str | None = None,
+        queue: Any | None = None,  # Injected queue avoids a module import cycle.
     ) -> None:
         self.client = client or RadianceClient(
             base_url or config.RADIANCE_URL,
             api_key=api_key if api_key is not None else config.RADIANCE_API_KEY,
         )
         self._owns_client = client is None
+        self._generation_queue: Any = queue
         self._jobs: dict[str, dict[str, Any]] = {}
         self._cancelled_generation_ids: set[str] = set()
         self.last_model_load: dict[str, dict[str, object]] = {}
 
     async def aclose(self) -> None:
-        if self._owns_client:
-            await self.client.aclose()
+        try:
+            if self._generation_queue is not None:
+                await self._generation_queue.aclose()
+        finally:
+            if self._owns_client:
+                await self.client.aclose()
+
+    @property
+    def generation_queue(self) -> Any:
+        return self._get_generation_queue()
+
+    def _get_generation_queue(self) -> Any:
+        if self._generation_queue is None:
+            from config import RUNTIME_ROOT
+
+            from .jobs import GenerationQueue
+
+            root = RUNTIME_ROOT / "radiance"
+            self._generation_queue = GenerationQueue(
+                self,
+                output_dir=root / "outputs",
+                manifest_dir=root / "manifests",
+                state_path=root / "queue.json",
+            )
+        return self._generation_queue
+
+    def enqueue(
+        self,
+        request: RadianceGenerationRequest,
+        *,
+        project_id: str | None = None,
+        generation_id: str | None = None,
+        client_submission_id: str | None = None,
+        overridden_parameters: Mapping[str, object] | None = None,
+        capability_manifest_version: int | str | None = None,
+        on_event: EventCallback | None = None,
+    ) -> str:
+        """Submit through the bounded lifecycle queue and return its public ID."""
+
+        return self._get_generation_queue().enqueue(
+            request,
+            project_id=project_id,
+            generation_id=generation_id,
+            client_submission_id=client_submission_id,
+            overridden_parameters=overridden_parameters,
+            capability_manifest_version=capability_manifest_version,
+            on_event=on_event,
+        )
+
+    def queue_snapshot(self) -> Any:
+        return self._get_generation_queue().snapshot()
+
+    def interrupt_unfinished(self) -> None:
+        if self._generation_queue is not None:
+            self._generation_queue.interrupt_unfinished()
 
     async def list_models(self) -> list[dict[str, object]]:
         return await self.client.list_models()
@@ -316,6 +371,11 @@ class RadianceProvider:
             }
         )
 
+    def record_event(self, event: RadianceDeliveryEvent) -> None:
+        """Update the legacy registry for queue-driven provider polls."""
+
+        self._update_job(event.generation_id, event)
+
     async def _emit(
         self,
         events: list[RadianceDeliveryEvent],
@@ -384,6 +444,14 @@ class RadianceProvider:
             )
             await self._emit(events, event, on_event)
             raise
+        except (httpx.TransportError, asyncio.IncompleteReadError) as exc:
+            event = RadianceDeliveryEvent(
+                generation_id=generation_id,
+                status="interrupted",
+                event="interrupted",
+                error=str(exc),
+            )
+            await self._emit(events, event, on_event)
         except Exception as exc:
             event = RadianceDeliveryEvent(
                 generation_id=generation_id,
@@ -408,13 +476,43 @@ class RadianceProvider:
         return await self.client.create_video(request)
 
     def list_jobs(self) -> list[dict[str, Any]]:
-        return [dict(job) for job in self._jobs.values()]
+        direct_jobs = [dict(job) for job in self._jobs.values()]
+        if self._generation_queue is None:
+            return direct_jobs
+        queued_jobs = self._generation_queue.list_jobs()
+        queued_ids = {job["generation_id"] for job in queued_jobs}
+        return queued_jobs + [
+            job for job in direct_jobs if job.get("generation_id") not in queued_ids
+        ]
 
     def get_job(self, generation_id: str) -> dict[str, Any] | None:
+        if self._generation_queue is not None:
+            queued_job = self._generation_queue.get_job(generation_id)
+            if queued_job is not None:
+                return queued_job
         job = self._jobs.get(generation_id)
+        if job is None:
+            job = next(
+                (
+                    candidate
+                    for candidate in self._jobs.values()
+                    if candidate.get("job_id") == generation_id
+                ),
+                None,
+            )
         return dict(job) if job is not None else None
 
     async def cancel(self, generation_id: str) -> dict[str, Any]:
+        if self._generation_queue is not None and self._generation_queue.contains(generation_id):
+            self._generation_queue.cancel(generation_id)
+            job = self._generation_queue.get_job(generation_id)
+            if job is not None:
+                return job
+        return await self.cancel_direct(generation_id)
+
+    async def cancel_direct(self, generation_id: str) -> dict[str, Any]:
+        """Cancel a job in the legacy direct-generation registry."""
+
         job = self._jobs.get(generation_id)
         if job is None:
             job = next(
@@ -476,8 +574,16 @@ async def generate(
     return await get_radiance_provider().generate(request, **kwargs)  # type: ignore[arg-type]
 
 
+def enqueue(request: RadianceGenerationRequest, **kwargs: object) -> str:
+    return get_radiance_provider().enqueue(request, **kwargs)  # type: ignore[arg-type]
+
+
 async def cancel(generation_id: str) -> dict[str, Any]:
     return await get_radiance_provider().cancel(generation_id)
+
+
+def queue_snapshot() -> Any:
+    return get_radiance_provider().queue_snapshot()
 
 
 def list_jobs() -> list[dict[str, Any]]:
@@ -488,6 +594,7 @@ __all__ = [
     "RadianceDeliveryEvent",
     "RadianceProvider",
     "close_radiance_provider",
+    "enqueue",
     "generate",
     "get_capabilities",
     "get_radiance_provider",
@@ -495,6 +602,7 @@ __all__ = [
     "list_models",
     "normalize_image_event",
     "normalize_video_event",
+    "queue_snapshot",
     "refresh_capabilities",
     "serialize_capability_manifest",
 ]

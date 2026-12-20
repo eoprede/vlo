@@ -322,5 +322,31 @@ class RadianceClient:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
+    async def download_image(self, source: str, destination: Path) -> Path:
+        """Download a completed image through the same atomic file boundary."""
+
+        destination = Path(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary: Path | None = None
+        try:
+            async with self._client.stream("GET", source) as response:
+                response.raise_for_status()
+                with tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    dir=destination.parent,
+                    prefix=f".{destination.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as output:
+                    temporary = Path(output.name)
+                    async for chunk in response.aiter_bytes():
+                        output.write(chunk)
+                os.replace(temporary, destination)
+                temporary = None
+            return destination
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
 
 __all__ = ["RadianceClient"]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Mapping
 
@@ -41,6 +42,14 @@ class RadianceGenerateInput(BaseModel):
     parameters: dict[str, object] = Field(default_factory=dict)
     references: list[RadianceReferenceInput] = Field(default_factory=list)
     project_id: str = Field(alias="projectId", min_length=1)
+    generation_id: str | None = Field(default=None, alias="generationId")
+    client_submission_id: str | None = Field(default=None, alias="clientSubmissionId")
+    overridden_parameters: dict[str, object] = Field(
+        default_factory=dict, alias="overriddenParameters"
+    )
+    capability_manifest_version: int | str | None = Field(
+        default=None, alias="capabilityManifestVersion"
+    )
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -61,6 +70,10 @@ class RadianceCancelInput(BaseModel):
 
 
 def _error_response(exc: Exception) -> HTTPException:
+    from services.radiance.jobs import QueueFullError
+
+    if isinstance(exc, QueueFullError):
+        return HTTPException(status_code=409, detail=str(exc))
     if isinstance(exc, KeyError):
         return HTTPException(status_code=404, detail="Generation not found")
     if isinstance(exc, FileNotFoundError):
@@ -87,6 +100,53 @@ def _manifest_payload(manifest, provider) -> dict[str, object]:
 async def _event_stream(events: list[RadianceDeliveryEvent]) -> AsyncIterator[str]:
     for event in events:
         yield f"event: {event.event}\ndata: {json.dumps(event.to_dict(), separators=(',', ':'))}\n\n"
+
+
+def _queue_status(provider) -> dict[str, object] | None:
+    queue_snapshot = getattr(provider, "queue_snapshot", None)
+    if queue_snapshot is None:
+        return None
+    snapshot = queue_snapshot()
+    return snapshot.to_dict() if hasattr(snapshot, "to_dict") else dict(snapshot)
+
+
+async def _queue_event_stream(provider, generation_id: str, events: asyncio.Queue) -> AsyncIterator[str]:
+    terminal = {
+        "succeeded",
+        "failed",
+        "cancelled",
+        "expired",
+        "output_unavailable",
+        "interrupted",
+    }
+    finished = False
+    try:
+        while True:
+            event = await events.get()
+            finished = event.status in terminal
+            yield f"event: {event.event}\ndata: {json.dumps(event.to_dict(), separators=(',', ':'))}\n\n"
+            if finished:
+                return
+    finally:
+        # StreamingResponse cancels this generator when the browser disconnects.
+        # Closing the provider stream then lets Radiance cancel its connection.
+        if not finished:
+            try:
+                await provider.cancel(generation_id)
+            except (KeyError, RuntimeError):
+                pass
+
+
+def _queued_event(generation_id: str, job: Mapping[str, object] | None) -> dict[str, object]:
+    status = str(job.get("status", "queued")) if job is not None else "queued"
+    return {
+        "generation_id": generation_id,
+        "status": status,
+        "event": status,
+        "type": status,
+        "data": {},
+        "job_id": job.get("job_id") if job is not None else None,
+    }
 
 
 @router.post("/assets/upload")
@@ -156,6 +216,43 @@ async def generate_radiance(request: RadianceGenerateInput, stream: bool = False
             parameters=request.parameters,
             references=references,
         )
+        enqueue = getattr(provider, "enqueue", None)
+        if enqueue is not None:
+            event_queue: asyncio.Queue | None = asyncio.Queue() if stream else None
+
+            async def on_event(event: RadianceDeliveryEvent) -> None:
+                if event_queue is not None:
+                    event_queue.put_nowait(event)
+                await provider_neutral_delivery_service.publish_provider_event(
+                    event, request.project_id
+                )
+
+            generation_id = enqueue(
+                generation_request,
+                project_id=request.project_id,
+                generation_id=request.generation_id,
+                client_submission_id=request.client_submission_id,
+                overridden_parameters=request.overridden_parameters,
+                capability_manifest_version=request.capability_manifest_version,
+                on_event=on_event,
+            )
+            if stream:
+                return StreamingResponse(
+                    _queue_event_stream(provider, generation_id, event_queue),
+                    media_type="text/event-stream",
+                    headers={"X-Generation-Id": generation_id},
+                )
+            get_job = getattr(provider, "get_job", None)
+            job = get_job(generation_id) if get_job is not None else None
+            return {
+                "generation_id": generation_id,
+                "status": job.get("status", "queued") if job is not None else "queued",
+                "job_id": job.get("job_id") if job is not None else None,
+                "events": [_queued_event(generation_id, job)],
+                "queue": _queue_status(provider) or {},
+                "instance_id": get_backend_instance_id(),
+            }
+
         events = await provider.generate(
             generation_request, project_id=request.project_id
         )
@@ -193,11 +290,16 @@ async def cancel_radiance_generation(request: RadianceCancelInput):
 
 @router.get("/jobs")
 async def list_radiance_jobs():
+    provider = get_radiance_provider()
     instance_id = get_backend_instance_id()
+    queue = _queue_status(provider)
     return {
         "instance_id": instance_id,
         "instanceId": instance_id,
-        "jobs": get_radiance_provider().list_jobs(),
+        "jobs": provider.list_jobs(),
+        "queue": queue or {},
+        "active": (queue or {}).get("active", []),
+        "pending": (queue or {}).get("pending", []),
     }
 
 
