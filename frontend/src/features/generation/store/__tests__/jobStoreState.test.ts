@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { GeneratedCreationMetadata } from "../../../../types/Asset";
 
 const mocks = vi.hoisted(() => ({
   fetchOutputAsFile: vi.fn(),
@@ -101,18 +102,20 @@ describe("buildJobStoreState", () => {
     expect(mocks.addLocalAsset).toHaveBeenCalledWith(file);
   });
 
-  it("passes Radiance provenance when importing a selected output", async () => {
+  it("enriches Radiance provenance when importing a selected output", async () => {
     const output = {
       filename: "result.mp4",
       subfolder: "",
       type: "radiance",
       viewUrl: "/radiance/output/result.mp4",
     };
-    const file = new File(["video"], "result.mp4");
+    const file = new File(["video"], "result.mp4", { type: "video/mp4" });
     const generationMetadata = {
       source: "generated",
-      workflowName: "",
+      workflowName: "Legacy workflow",
       inputs: [],
+      comfyuiPrompt: { "1": { class_type: "KSampler", inputs: {} } },
+      comfyuiWorkflow: { nodes: [] },
       radianceManifest: { generation_id: "generation-1", model: "model-a" },
     };
     mocks.fetchRadianceOutputAsFile.mockResolvedValue(file);
@@ -125,7 +128,22 @@ describe("buildJobStoreState", () => {
 
     await state.importOutput("job-1", 0);
 
-    expect(mocks.addLocalAsset).toHaveBeenCalledWith(file, generationMetadata);
+    const importedMetadata = mocks.addLocalAsset.mock.calls[0]?.[1] as GeneratedCreationMetadata;
+    expect(importedMetadata).toMatchObject({
+      workflowName: "",
+      radianceManifest: {
+        generation_id: "generation-1",
+        model: "model-a",
+        output_filename: "result.mp4",
+        media_metadata: {
+          filename: "result.mp4",
+          mime_type: "video/mp4",
+          size_bytes: file.size,
+        },
+      },
+    });
+    expect(importedMetadata).not.toHaveProperty("comfyuiPrompt");
+    expect(importedMetadata).not.toHaveProperty("comfyuiWorkflow");
   });
 
   it("clears jobs through the shared mutation helper", () => {

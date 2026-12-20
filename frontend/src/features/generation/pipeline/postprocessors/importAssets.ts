@@ -83,30 +83,42 @@ function withOutputMetadata(
 /**
  * Radiance assets are not ComfyUI workflow replays. Keep the provider manifest
  * as the source of provenance while removing the legacy replay payload from
- * the metadata passed to the asset store.
+ * the metadata passed to the asset store. Selected-output imports use the same
+ * builder so they receive the same enrichment and cleanup as pipeline imports.
  */
+export function buildRadianceCreationMetadata(
+  generationMetadata: GeneratedCreationMetadata,
+  file: File,
+  manifest: RadianceGenerationManifest | undefined =
+    generationMetadata.radianceManifest,
+): GeneratedCreationMetadata {
+  const {
+    comfyuiPrompt: _comfyuiPrompt,
+    comfyuiWorkflow: _comfyuiWorkflow,
+    generatedInEditor: _generatedInEditor,
+    radianceManifest: _radianceManifest,
+    replayPayloadInSidecar: _replayPayloadInSidecar,
+    replayState: _replayState,
+    workflowSourceId: _workflowSourceId,
+    ...metadata
+  } = generationMetadata;
+  return {
+    ...metadata,
+    workflowName: "",
+    inputs: [],
+    ...(manifest
+      ? { radianceManifest: withOutputMetadata(manifest, file) }
+      : {}),
+  };
+}
+
 function radianceCreationMetadata(
   ctx: FrontendPostprocessContext,
   file: File,
 ): GeneratedCreationMetadata | undefined {
   const manifest = manifestForOutput(ctx, file);
   if (!manifest) return undefined;
-
-  const {
-    comfyuiPrompt: _comfyuiPrompt,
-    comfyuiWorkflow: _comfyuiWorkflow,
-    generatedInEditor: _generatedInEditor,
-    replayPayloadInSidecar: _replayPayloadInSidecar,
-    replayState: _replayState,
-    workflowSourceId: _workflowSourceId,
-    ...metadata
-  } = ctx.generationMetadata;
-  return {
-    ...metadata,
-    workflowName: "",
-    inputs: [],
-    radianceManifest: withOutputMetadata(manifest, file),
-  };
+  return buildRadianceCreationMetadata(ctx.generationMetadata, file, manifest);
 }
 
 function getRawImportFiles(ctx: FrontendPostprocessContext): File[] {

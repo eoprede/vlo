@@ -702,7 +702,13 @@ class GenerationQueue:
             error=error,
         )
 
-    async def _emit(self, entry: _QueueEntry, event: RadianceDeliveryEvent) -> None:
+    async def _emit(
+        self,
+        entry: _QueueEntry,
+        event: RadianceDeliveryEvent,
+        *,
+        collect_completed: bool = True,
+    ) -> None:
         event_status = normalize_generation_status(event.status)
         if entry.status in TERMINAL_GENERATION_STATES:
             # Once a terminal state is recorded, late provider events may carry
@@ -736,7 +742,11 @@ class GenerationQueue:
             revision = self._model_revision(event.data)
             if revision is not None and entry.manifest.model_revision is None:
                 entry.manifest.model_revision = revision
-        if event_status in {"completed", "succeeded"} and entry.request.operation != "video":
+        if (
+            collect_completed
+            and event_status in {"completed", "succeeded"}
+            and entry.request.operation != "video"
+        ):
             entry.completed_events.append(event)
         self._persist_state()
         # Forward the same terminal state that is retained internally.  This
@@ -1022,6 +1032,21 @@ class GenerationQueue:
                         error="Radiance image stream ended without a completed image",
                     ),
                 )
+        elif entry.completed_events:
+            # The terminal provider event was delivered before the completed
+            # image was finalized. Notify the browser again without changing
+            # the retained terminal state so its manifest includes the output.
+            await self._emit(
+                entry,
+                self._event(
+                    entry,
+                    entry.status,
+                    event_name=entry.status,
+                    progress=entry.progress,
+                    error=entry.error,
+                ),
+                collect_completed=False,
+            )
         self._persist_manifest(entry)
 
     async def _finalize_image_event(

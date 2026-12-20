@@ -1,5 +1,6 @@
 import * as comfyApi from "../services/comfyuiApi";
 import { fetchRadianceOutputAsFile } from "../services/radianceBackendApi";
+import { buildRadianceCreationMetadata } from "../pipeline/postprocessors/importAssets";
 import { clearJobEntry } from "./jobMutations";
 import type { GenerationJobState, GenerationStoreGet, GenerationStoreSet } from "./types";
 
@@ -30,8 +31,12 @@ export function buildJobStoreState(
           );
 
       const { addLocalAsset } = await import("../../userAssets");
-      if (job.generationMetadata) {
-        await addLocalAsset(file, job.generationMetadata);
+      const creationMetadata =
+        job.provider === "radiance" && job.generationMetadata
+          ? buildRadianceCreationMetadata(job.generationMetadata, file)
+          : job.generationMetadata;
+      if (creationMetadata) {
+        await addLocalAsset(file, creationMetadata);
       } else {
         await addLocalAsset(file);
       }

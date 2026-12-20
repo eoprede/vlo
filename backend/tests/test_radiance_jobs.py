@@ -357,6 +357,12 @@ async def test_interrupted_image_stream_preserves_only_completed_output(tmp_path
         error=httpx.RemoteProtocolError("stream lost"),
     )
     queue = GenerationQueue(provider, output_dir=tmp_path, poll_interval=0)  # type: ignore[arg-type]
+    events = []
+
+    async def collect(event) -> None:
+        events.append(event)
+
+    queue.add_listener(collect)
     generation_id = queue.enqueue(_request("image"))
     await _wait_for_queue(queue)
 
@@ -364,6 +370,12 @@ async def test_interrupted_image_stream_preserves_only_completed_output(tmp_path
     assert job["status"] == "interrupted"
     assert (tmp_path / f"{generation_id}.png").read_bytes() == b"completed image"
     assert len(list(tmp_path.glob("*.png"))) == 1
+    terminal_events = [event for event in events if event.status == "interrupted"]
+    assert terminal_events
+    manifest = terminal_events[-1].data.get("manifest")
+    assert isinstance(manifest, dict)
+    assert manifest.get("output_filename") == f"{generation_id}.png"
+    assert manifest["media_metadata"]["outputs"][0]["filename"] == f"{generation_id}.png"
 
 
 @pytest.mark.anyio
