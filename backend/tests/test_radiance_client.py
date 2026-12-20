@@ -331,3 +331,97 @@ async def test_failed_download_preserves_existing_destination(tmp_path: Path) ->
 
     assert destination.read_bytes() == b"old video"
     assert list(tmp_path.iterdir()) == [destination]
+
+
+@pytest.mark.anyio
+async def test_flags_only_image_card_is_consumed_by_the_client() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "model",
+                            "capabilities": {
+                                "image_generation": True,
+                                "image_default_steps": 2,
+                                "image_max_steps": 4,
+                                "image_recommended_steps": [1, 2],
+                            },
+                        }
+                    ]
+                },
+            )
+        assert request.url.path == "/v1/images/generations"
+        body = __import__("json").loads(request.content)
+        assert body["num_inference_steps"] == 1
+        assert body["stream"] is False
+        return httpx.Response(200, json={"data": [{"b64_json": "final-image"}]})
+
+    request = RadianceGenerationRequest(
+        model="model",
+        prompt="hello",
+        parameters={"stream": False, "num_inference_steps": 1},
+    )
+    async with _client(handler) as client:
+        events = [event async for event in client.generate_image(request)]
+
+    assert [event.event for event in events] == ["image_generation.completed"]
+
+
+@pytest.mark.anyio
+async def test_flags_only_video_card_is_consumed_by_the_client(tmp_path: Path) -> None:
+    reference = tmp_path / "reference.png"
+    reference.write_bytes(b"image bytes")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "model",
+                            "capabilities": {
+                                "video_generation": True,
+                                "video_min_frames": 124,
+                                "video_max_frames": 345,
+                                "video_fps_num": 24,
+                                "video_fps_den": 1,
+                                "video_default_steps": 50,
+                                "video_max_steps": 65,
+                                "video_max_ref_images": 9,
+                                "video_keyframes": True,
+                            },
+                        }
+                    ]
+                },
+            )
+        assert request.method == "POST" and request.url.path == "/v1/videos"
+        body = request.content.decode("latin-1")
+        assert 'name="ref_image_1"' in body
+        assert 'name="seconds"' in body
+        assert 'name="num_inference_steps"' in body
+        return httpx.Response(200, json={"id": "job-1", "status": "queued"})
+
+    reference_asset = RadianceAssetReference("first", "reference")
+    request = RadianceGenerationRequest(
+        model="model",
+        prompt="hello",
+        operation="video",
+        parameters={"seconds": 6, "num_inference_steps": 1, "size": "768x448"},
+        references=(reference_asset,),
+        resolved_media=(
+            ResolvedRadianceMedia(
+                reference_asset.asset_id,
+                reference_asset.kind,
+                reference,
+                "image/png",
+            ),
+        ),
+    )
+    async with _client(handler) as client:
+        job = await client.create_video(request)
+
+    assert job.id == "job-1"

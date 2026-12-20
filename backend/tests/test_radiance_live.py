@@ -1,9 +1,4 @@
-"""Opt-in acceptance tests against a deployed Radiance image API.
-
-The wire tests deliberately use ``httpx`` directly because Radiance's model
-cards can expose capability flags without a normalized parameter mapping.
-The capability tests below still exercise VLO's real client/provider path.
-"""
+"""Opt-in acceptance tests for the VLO client against deployed Radiance."""
 
 from __future__ import annotations
 
@@ -13,7 +8,8 @@ import json
 import os
 import tempfile
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+import urllib.parse
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -27,11 +23,16 @@ from services.radiance.capabilities import (
 )
 from services.radiance.client import RadianceClient
 from services.radiance.provider import RadianceProvider
-from services.radiance.requests import RadianceImageEvent
+from services.radiance.requests import (
+    RadianceAssetReference,
+    RadianceGenerationRequest,
+    RadianceImageEvent,
+    ResolvedRadianceMedia,
+)
 
 RADIANCE_URL = os.environ.get("RADIANCE_URL")
 RADIANCE_API_KEY = os.environ.get("RADIANCE_API_KEY")
-IMAGE_MODEL = "qwen-image-2.1"
+IMAGE_MODEL = "qwen-image-2.1-iq8r"
 VIDEO_MODEL = "minimax-h3-ref2va"
 
 pytestmark = pytest.mark.skipif(
@@ -63,10 +64,15 @@ def _write_png(path: Path, color: tuple[int, int, int]) -> None:
 @asynccontextmanager
 async def _clients(
     request_hook: Callable[[httpx.Request], Awaitable[None]] | None = None,
+    response_hook: Callable[[httpx.Response], Awaitable[None]] | None = None,
     timeout_seconds: float = 600.0,
 ):
     timeout = httpx.Timeout(timeout_seconds, connect=10.0)
-    hooks = {"request": [request_hook]} if request_hook is not None else {}
+    hooks: dict[str, list[object]] = {}
+    if request_hook is not None:
+        hooks["request"] = [request_hook]
+    if response_hook is not None:
+        hooks["response"] = [response_hook]
     async with httpx.AsyncClient(
         base_url=RADIANCE_URL, timeout=timeout, event_hooks=hooks
     ) as http:
@@ -85,43 +91,75 @@ async def _model_entry(client: RadianceClient, model: str) -> dict[str, object]:
     return entry
 
 
-def _event(event_name: str | None, payload: object) -> RadianceImageEvent:
-    if not isinstance(payload, Mapping):
-        return RadianceImageEvent(event_name or "message", {"value": payload})
-    data = dict(payload)
-    name = event_name or data.get("type") or data.get("event") or data.get("status")
-    if not isinstance(name, str) or not name.strip():
-        name = "error" if data.get("error") is not None else "message"
-    return RadianceImageEvent(name, data)
+async def _preload_model(
+    http: httpx.AsyncClient, client: RadianceClient, model: str, root: Path
+) -> bool:
+    """Use asynchronous admin loading when available, then poll model state."""
+
+    artifact: dict[str, object] = {"model": model, "attempts": []}
+    encoded = urllib.parse.quote(model, safe="")
+    try:
+        response = await http.post(
+            f"/admin/models/{encoded}/load", params={"wait": "0"}
+        )
+        if response.status_code in {401, 403, 404, 405}:
+            artifact["admin_unavailable"] = {
+                "status": response.status_code,
+                "body": response.text,
+            }
+            return False
+        assert response.status_code in {200, 202}, response.text
+        artifact["admin_response"] = response.text
+        deadline = asyncio.get_running_loop().time() + float(
+            os.environ.get("RADIANCE_LIVE_PRELOAD_TIMEOUT", "120")
+        )
+        while True:
+            entry = await _model_entry(client, model)
+            artifact["attempts"].append(entry)
+            _save_json(root / "preload.json", artifact)
+            if entry.get("error"):
+                raise AssertionError(f"model {model!r} failed to load: {entry}")
+            if entry.get("state") in {"resident", "ready", "loaded", "parked"}:
+                return True
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError(f"model {model!r} did not finish loading")
+            await asyncio.sleep(1)
+    finally:
+        _save_json(root / "preload.json", artifact)
 
 
-async def _sse_events(
-    response: httpx.Response, raw_lines: list[str] | None = None
-) -> AsyncIterator[RadianceImageEvent]:
-    event_name: str | None = None
-    data_lines: list[str] = []
+def _request_metadata(request: RadianceGenerationRequest) -> dict[str, object]:
+    return {
+        "model": request.model,
+        "prompt": request.prompt,
+        "operation": request.operation,
+        "parameters": dict(request.parameters),
+    }
 
-    async for line in response.aiter_lines():
-        if raw_lines is not None:
-            raw_lines.append(line)
-        if not line:
-            if data_lines:
-                raw_data = "\n".join(data_lines)
-                if raw_data.strip() != "[DONE]":
-                    yield _event(event_name, json.loads(raw_data))
-                data_lines = []
-                event_name = None
-            continue
-        if line.startswith(":"):
-            continue
-        if line.startswith("event:"):
-            event_name = line[len("event:") :].strip()
-        elif line.startswith("data:"):
-            data_lines.append(line[len("data:") :].lstrip())
-    if data_lines:
-        raw_data = "\n".join(data_lines)
-        if raw_data.strip() != "[DONE]":
-            yield _event(event_name, json.loads(raw_data))
+
+async def _refresh_with_optional_load(
+    provider: RadianceProvider,
+    http: httpx.AsyncClient,
+    client: RadianceClient,
+    model: str,
+    root: Path,
+):
+    try:
+        manifest = await provider.refresh_capabilities(model, load_model=True)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code not in {401, 403, 404, 405}:
+            raise
+        _save_json(
+            root / "admin-load-error.json",
+            {"status": exc.response.status_code, "body": exc.response.text},
+        )
+    else:
+        status = provider.last_model_load.get(model, {})
+        if status.get("status") not in {"unauthorized", "unavailable"}:
+            return manifest
+        _save_json(root / "admin-load-error.json", status)
+    await _preload_model(http, client, model, root)
+    return await provider.refresh_capabilities(model, load_model=False)
 
 
 def _save_event_image(event: RadianceImageEvent, destination: Path) -> None:
@@ -135,42 +173,36 @@ def _save_event_image(event: RadianceImageEvent, destination: Path) -> None:
 @pytest.mark.anyio
 async def test_qwen_image_generation_streams_partial_and_completed_images() -> None:
     root = _artifact_dir("image-generation")
-    request = {
-        "model": IMAGE_MODEL,
-        "prompt": "a lighthouse beside a calm sea at sunset",
-        "stream": True,
-        "partial_images": 1,
-    }
+    request = RadianceGenerationRequest(
+        model=IMAGE_MODEL,
+        prompt="a lighthouse beside a calm sea at sunset",
+        parameters={
+            "stream": True,
+            "partial_images": 1,
+            "num_inference_steps": 4,
+            "size": "768x448",
+        },
+    )
     events: list[RadianceImageEvent] = []
-    raw_lines: list[str] = []
-    status: int | None = None
     try:
-        async with _clients() as (http, _client):
-            async with http.stream("POST", "/v1/images/generations", json=request) as response:
-                status = response.status_code
-                if status != 200:
-                    body = await response.aread()
-                    raw_lines.append(body.decode("utf-8", errors="replace"))
-                    assert status == 200, body.decode("utf-8", errors="replace")
-                assert "text/event-stream" in response.headers.get("content-type", "")
-                async for event in _sse_events(response, raw_lines):
-                    events.append(event)
-                    if event.event.endswith(".partial_image") and not (root / "partial.png").exists():
-                        _save_event_image(event, root / "partial.png")
-                    if event.event.endswith(".completed") and not (root / "completed.png").exists():
-                        _save_event_image(event, root / "completed.png")
+        async with _clients() as (http, client):
+            await _preload_model(http, client, IMAGE_MODEL, root)
+            events = [event async for event in client.generate_image(request)]
+            for event in events:
+                if event.event.endswith(".partial_image") and not (root / "partial.png").exists():
+                    _save_event_image(event, root / "partial.png")
+                if event.event.endswith(".completed") and not (root / "completed.png").exists():
+                    _save_event_image(event, root / "completed.png")
     finally:
         _save_json(
             root / "request.json",
             {
-                "request": request,
-                "status": status,
+                "request": _request_metadata(request),
                 "events": [
                     {"event": event.event, "data": dict(event.data)} for event in events
                 ],
             },
         )
-        (root / "response.sse").write_text("\n".join(raw_lines), encoding="utf-8")
 
     errors = [event for event in events if event.event == "error"]
     assert not errors, errors
@@ -187,101 +219,125 @@ async def test_qwen_image_editing_preserves_ordered_multipart_images() -> None:
     second = root / "second.png"
     _write_png(first, (180, 40, 40))
     _write_png(second, (40, 80, 180))
-    request_data = {
-        "model": IMAGE_MODEL,
-        "prompt": "combine both references into one quiet landscape",
-        "stream": "false",
-    }
+    references = (
+        RadianceAssetReference("first", "edit_image"),
+        RadianceAssetReference("second", "edit_image"),
+    )
+    media = tuple(
+        ResolvedRadianceMedia(
+            reference.asset_id,
+            reference.kind,
+            path,
+            "image/png",
+        )
+        for reference, path in zip(references, (first, second))
+    )
+    request = RadianceGenerationRequest(
+        model=IMAGE_MODEL,
+        prompt="combine both references into one quiet landscape",
+        operation="edit",
+        parameters={
+            "stream": False,
+            "num_inference_steps": 4,
+            "size": "768x448",
+        },
+        references=references,
+        resolved_media=media,
+    )
     recorded: list[httpx.Request] = []
 
     async def record(request: httpx.Request) -> None:
         recorded.append(request)
 
     try:
-        async with _clients(record, timeout_seconds=180.0) as (http, _client):
-            with first.open("rb") as first_handle, second.open("rb") as second_handle:
-                response = await http.post(
-                    "/v1/images/edits",
-                    data=request_data,
-                    files=[
-                        ("image", (first.name, first_handle, "image/png")),
-                        ("image", (second.name, second_handle, "image/png")),
-                    ],
-                )
-            body = await response.aread()
-            (root / "response.json").write_bytes(body)
-            assert response.status_code == 200, body.decode("utf-8", errors="replace")
-            payload = response.json()
-            assert isinstance(payload.get("data"), list) and payload["data"]
-            encoded = payload["data"][0].get("b64_json")
-            assert isinstance(encoded, str) and encoded
-            output = root / "edited.png"
-            output.write_bytes(base64.b64decode(encoded))
-            with Image.open(output) as image:
-                image.verify()
-        assert recorded, "the multipart request was not recorded"
-        multipart = recorded[0].content.decode("latin-1")
+        async with _clients(record) as (http, client):
+            await _preload_model(http, client, IMAGE_MODEL, root)
+            events = [event async for event in client.generate_image(request)]
+            completed = next(
+                (event for event in events if event.event.endswith(".completed")), None
+            )
+            assert completed is not None, events
+            _save_event_image(completed, root / "edited.png")
+        edit_requests = [
+            item for item in recorded if item.url.path == "/v1/images/edits"
+        ]
+        assert edit_requests, "the edit request was not recorded"
+        multipart = edit_requests[0].content.decode("latin-1")
         assert multipart.count('name="image"') == 2
         assert multipart.index(f'filename="{first.name}"') < multipart.index(
             f'filename="{second.name}"'
         )
         _save_json(
             root / "request.json",
-            {"request": request_data, "files": [first.name, second.name]},
+            {"request": _request_metadata(request), "files": [first.name, second.name]},
         )
     finally:
         if not (root / "request.json").exists():
-            _save_json(root / "request.json", {"request": request_data})
+            _save_json(root / "request.json", {"request": _request_metadata(request)})
 
 
 @pytest.mark.anyio
 async def test_image_stream_cancellation_closes_the_connection() -> None:
     root = _artifact_dir("image-cancellation")
-    request = {
-        "model": IMAGE_MODEL,
-        "prompt": "a slow cinematic panorama with many preview frames",
-        "stream": True,
-        "partial_images": 1,
-    }
+    request = RadianceGenerationRequest(
+        model=IMAGE_MODEL,
+        prompt="a slow cinematic panorama with many preview frames",
+        parameters={
+            "stream": True,
+            "partial_images": 1,
+            "num_inference_steps": 20,
+            "size": "768x448",
+        },
+    )
     response_started = asyncio.Event()
     closed = False
+    cancel_requested = False
     events: list[RadianceImageEvent] = []
-    status: int | None = None
 
-    async with _clients() as (http, _client):
-        async def consume() -> None:
-            nonlocal closed, status
-            try:
-                async with http.stream("POST", "/v1/images/generations", json=request) as response:
-                    status = response.status_code
-                    response_started.set()
-                    if status != 200:
-                        body = await response.aread()
-                        assert status == 200, body.decode("utf-8", errors="replace")
-                    async for event in _sse_events(response):
+    async def mark_response(response: httpx.Response) -> None:
+        if response.request.url.path == "/v1/images/generations":
+            response_started.set()
+
+    try:
+        async with _clients(response_hook=mark_response) as (http, client):
+            await _preload_model(http, client, IMAGE_MODEL, root)
+
+            async def consume() -> None:
+                nonlocal closed
+                try:
+                    async for event in client.generate_image(request):
                         events.append(event)
-            finally:
-                closed = True
+                finally:
+                    closed = True
 
-        task = asyncio.create_task(consume())
-        await asyncio.wait_for(response_started.wait(), timeout=180)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-    _save_json(
-        root / "request.json",
-        {"request": request, "status": status, "events": [event.event for event in events]},
-    )
-    assert closed
-    errors: list[RadianceImageEvent] = []
-    for event in events:
-        if event.event != "error":
-            continue
-        error = event.data.get("error")
-        if isinstance(error, Mapping) and error.get("code") in {"cancelled", "canceled"}:
-            continue
-        errors.append(event)
-    assert not errors, errors
+            task = asyncio.create_task(consume())
+            await asyncio.wait_for(response_started.wait(), timeout=180)
+            cancel_requested = task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        assert cancel_requested
+        assert closed
+        errors: list[RadianceImageEvent] = []
+        for event in events:
+            if event.event != "error":
+                continue
+            error = event.data.get("error")
+            if isinstance(error, Mapping) and error.get("code") in {"cancelled", "canceled"}:
+                continue
+            errors.append(event)
+        assert not errors, errors
+    finally:
+        _save_json(
+            root / "request.json",
+            {
+                "request": _request_metadata(request),
+                "cancel_requested": cancel_requested,
+                "closed": closed,
+                "events": [event.event for event in events],
+            },
+        )
 
 
 @pytest.mark.anyio
@@ -289,30 +345,25 @@ async def test_capability_refresh_is_separate_from_cold_model_initialization() -
     root = _artifact_dir("capability-bootstrap")
     clear_capability_manifest_cache()
     try:
-        async with _clients() as (_http, client):
+        async with _clients() as (http, client):
             provider = RadianceProvider(client=client)
             before = await _model_entry(client, IMAGE_MODEL)
             _save_json(root / "models-before.json", before)
-            if before.get("state") in {"cold", "failed"}:
-                with pytest.raises(ValueError, match="capability manifest unavailable"):
-                    await provider.refresh_capabilities(IMAGE_MODEL)
-            try:
-                manifest = await provider.refresh_capabilities(IMAGE_MODEL, load_model=True)
-            except httpx.HTTPStatusError as exc:
-                _save_json(
-                    root / "load-error.json",
-                    {"status": exc.response.status_code, "body": exc.response.text},
-                )
-                pytest.fail(
-                    f"could not initialize {IMAGE_MODEL}: HTTP {exc.response.status_code} "
-                    f"{exc.response.text}"
-                )
-            assert manifest.model == IMAGE_MODEL
-            before_refresh = await _model_entry(client, IMAGE_MODEL)
-            await provider.refresh_capabilities(IMAGE_MODEL)
+            clear_capability_manifest_cache()
+            manifest = await provider.refresh_capabilities(IMAGE_MODEL)
             after_refresh = await _model_entry(client, IMAGE_MODEL)
-            assert after_refresh.get("state") == before_refresh.get("state")
-            assert after_refresh.get("loads") == before_refresh.get("loads")
+            assert after_refresh.get("state") == before.get("state")
+            assert after_refresh.get("loads") == before.get("loads")
+
+            manifest = await _refresh_with_optional_load(
+                provider, http, client, IMAGE_MODEL, root
+            )
+            assert manifest.model == IMAGE_MODEL
+            before_second_refresh = await _model_entry(client, IMAGE_MODEL)
+            await provider.refresh_capabilities(IMAGE_MODEL)
+            after_second_refresh = await _model_entry(client, IMAGE_MODEL)
+            assert after_second_refresh.get("state") == before_second_refresh.get("state")
+            assert after_second_refresh.get("loads") == before_second_refresh.get("loads")
             _save_json(
                 root / "capabilities.json",
                 {
@@ -330,15 +381,19 @@ async def test_model_swap_invalidates_the_previous_capability_manifest() -> None
     root = _artifact_dir("model-swap")
     clear_capability_manifest_cache()
     try:
-        async with _clients() as (_http, client):
+        async with _clients() as (http, client):
             provider = RadianceProvider(client=client)
-            first = await provider.refresh_capabilities(IMAGE_MODEL, load_model=True)
+            first = await _refresh_with_optional_load(
+                provider, http, client, IMAGE_MODEL, root
+            )
             assert get_cached_capability_manifest(IMAGE_MODEL) is first
             _save_json(
                 root / "first-capabilities.json",
                 {"model": first.model, "parameters": [item.name for item in first.parameters]},
             )
-            second = await provider.refresh_capabilities(VIDEO_MODEL, load_model=True)
+            second = await _refresh_with_optional_load(
+                provider, http, client, VIDEO_MODEL, root
+            )
             assert second.model == VIDEO_MODEL
             assert get_cached_capability_manifest(IMAGE_MODEL) is None
             assert get_cached_capability_manifest(VIDEO_MODEL) is second

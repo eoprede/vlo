@@ -194,3 +194,92 @@ def test_model_swap_invalidates_the_previous_models_cached_manifest() -> None:
 
     invalidate_capability_manifest("model-b")
     assert get_cached_capability_manifest("model-b") is None
+
+
+def test_fallback_normalizes_image_flags_and_limits_without_parameters() -> None:
+    manifest = normalize_capability_manifest(
+        "qwen-image-2.1-iq8r",
+        {
+            "id": "qwen-image-2.1-iq8r",
+            "capabilities": {
+                "image_generation": True,
+                "image_edit": True,
+                "image_edit_mask": True,
+                "image_max_batch": 16,
+                "image_max_ref_images": 8,
+                "image_default_size": "2048x2048",
+                "image_default_steps": 40,
+                "image_max_steps": 200,
+                "image_recommended_steps": [30, 50],
+                "image_transparent": True,
+                "image_guidance_off": 1.0,
+            },
+        },
+    )
+
+    parameters = {parameter.name: parameter for parameter in manifest.parameters}
+    assert parameters["n"].maximum == 16
+    assert parameters["size"].default == "2048x2048"
+    assert parameters["num_inference_steps"].default == 40
+    assert parameters["num_inference_steps"].maximum == 200
+    assert parameters["partial_images"].maximum == 3
+    assert parameters["guidance_scale"].minimum == 1.0
+    assert "transparent" in parameters["background"].choices
+    assert parameters["image"].data_type == "image"
+    assert parameters["mask"].data_type == "mask"
+    validate_capability_manifest(manifest)
+
+
+def test_fallback_normalizes_video_flags_limits_and_media() -> None:
+    manifest = normalize_capability_manifest(
+        "minimax-h3-ref2va",
+        {
+            "id": "minimax-h3-ref2va",
+            "capabilities": {
+                "video_generation": True,
+                "video_min_frames": 124,
+                "video_max_frames": 345,
+                "video_fps_num": 24,
+                "video_fps_den": 1,
+                "video_default_size": "1344x768",
+                "video_default_steps": 50,
+                "video_max_steps": 65,
+                "video_recommended_steps": [30, 50],
+                "video_samplers": ["euler", "res_multistep"],
+                "video_max_ref_images": 9,
+                "video_keyframes": True,
+                "video_guide_audio": True,
+                "loras": True,
+            },
+        },
+    )
+
+    parameters = {parameter.name: parameter for parameter in manifest.parameters}
+    assert parameters["seconds"].minimum == pytest.approx(124 / 24)
+    assert parameters["seconds"].maximum == pytest.approx(345 / 24)
+    assert parameters["size"].default == "1344x768"
+    assert parameters["num_inference_steps"].default == 50
+    assert parameters["num_inference_steps"].maximum == 65
+    assert parameters["sampler"].choices == ("euler", "res_multistep")
+    assert "ref2va" in parameters["task"].choices
+    assert "fl2va" in parameters["task"].choices
+    assert parameters["ref_image"].data_type == "reference"
+    assert parameters["guide_audio"].data_type == "audio"
+    validate_capability_manifest(manifest)
+
+
+def test_fallback_preserves_reasoning_effort_choices_for_text_models() -> None:
+    manifest = normalize_capability_manifest(
+        "text-model",
+        {
+            "capabilities": {
+                "chat": True,
+                "reasoning": True,
+                "reasoning_efforts": ["none", "low", "high"],
+            }
+        },
+    )
+
+    parameters = {parameter.name: parameter for parameter in manifest.parameters}
+    assert parameters["reasoning_effort"].choices == ("none", "low", "high")
+    validate_capability_manifest(manifest)

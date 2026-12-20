@@ -146,8 +146,12 @@ def _extract_capabilities(
             elif isinstance(value, (list, tuple)):
                 if all(isinstance(item, Mapping) for item in value):
                     continue
+                # Recommended steps and similar provider limits are numeric
+                # lists, not capability flag lists.
+                if not all(isinstance(item, str) for item in value):
+                    continue
                 for name in value:
-                    if not isinstance(name, str) or not name.strip():
+                    if not name.strip():
                         raise ValueError(
                             "capability flag names must be non-empty strings"
                         )
@@ -292,6 +296,225 @@ def _parameter_entries(value: object) -> list[tuple[str, Mapping[str, object]]]:
     raise ValueError("capability parameters must be a mapping or a list")
 
 
+def _has_capability_payload(sources: list[Mapping[str, object]]) -> bool:
+    return any(
+        isinstance(source.get(key), Mapping)
+        for source in sources
+        for key in _CAPABILITY_KEYS
+    )
+
+
+def _capability_values(sources: list[Mapping[str, object]]) -> dict[str, object]:
+    values: dict[str, object] = {}
+    for source in sources:
+        for key in _CAPABILITY_KEYS:
+            nested = source.get(key)
+            if not isinstance(nested, Mapping):
+                continue
+            for name, value in nested.items():
+                values.setdefault(name, value)
+    return values
+
+
+def _normalized_capability_name(name: str) -> str:
+    return name.lower().replace("_", "").replace("-", "").replace(" ", "")
+
+
+def _capability_value(
+    values: Mapping[str, object], name: str, default: object = None
+) -> object:
+    normalized = _normalized_capability_name(name)
+    for key, value in values.items():
+        if _normalized_capability_name(key) == normalized:
+            return value
+    return default
+
+
+def _capability_flag(values: Mapping[str, object], name: str) -> bool:
+    return _capability_value(values, name, False) is True
+
+
+def _capability_number(values: Mapping[str, object], name: str) -> int | float | None:
+    value = _capability_value(values, name)
+    if type(value) not in (int, float):
+        return None
+    try:
+        return value if isfinite(value) else None
+    except (OverflowError, TypeError, ValueError):
+        return None
+
+
+def _capability_choices(values: Mapping[str, object], name: str) -> tuple[object, ...]:
+    value = _capability_value(values, name)
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(value)
+
+
+def _fallback_parameters(
+    sources: list[Mapping[str, object]],
+) -> tuple[RadianceParameterDefinition, ...]:
+    """Derive the standard request schema from Radiance flags and limits.
+
+    Newer Radiance deployments publish model cards without a parameter
+    mapping. The fields below are the API's standard image/video fields; the
+    provider's flags and limits determine which ones are exposed.
+    """
+
+    values = _capability_values(sources)
+    parameters: list[RadianceParameterDefinition] = []
+    names: set[str] = set()
+
+    def add(
+        name: str,
+        data_type: str,
+        default: object = _MISSING,
+        **metadata: object,
+    ) -> None:
+        if name in names:
+            return
+        if default is not _MISSING:
+            metadata["default"] = default
+        parameters.append(
+            RadianceParameterDefinition(name=name, data_type=data_type, **metadata)
+        )
+        names.add(name)
+
+    image_enabled = _capability_flag(values, "image_generation") or _capability_flag(
+        values, "image_edit"
+    )
+    video_enabled = _capability_flag(values, "video_generation")
+    if image_enabled or video_enabled:
+        add("prompt", "string", required=True)
+
+    if image_enabled:
+        max_batch = _capability_number(values, "image_max_batch")
+        if max_batch is not None:
+            add("n", "integer", minimum=1, maximum=max_batch)
+
+        default_size = _capability_value(values, "image_default_size", _MISSING)
+        size_metadata = (
+            {"default": default_size} if isinstance(default_size, str) else {}
+        )
+        add("size", "size", **size_metadata)
+        add("stream", "boolean")
+        add("partial_images", "integer", minimum=0, maximum=3)
+
+        step_metadata: dict[str, object] = {"minimum": 1}
+        max_steps = _capability_number(values, "image_max_steps")
+        if max_steps is not None:
+            step_metadata["maximum"] = max_steps
+        default_steps = _capability_number(values, "image_default_steps")
+        if type(default_steps) is int:
+            step_metadata["default"] = default_steps
+        add("num_inference_steps", "integer", **step_metadata)
+        add("seed", "integer", nullable=True)
+        add("negative_prompt", "string")
+        guidance_off = _capability_number(values, "image_guidance_off")
+        add("guidance_scale", "number", minimum=guidance_off, maximum=30)
+        add("output_format", "enum", choices=("png", "jpeg", "webp"))
+        backgrounds = ["auto", "opaque"]
+        if _capability_flag(values, "image_transparent"):
+            backgrounds.insert(1, "transparent")
+        add("background", "enum", choices=tuple(backgrounds))
+
+        if _capability_flag(values, "image_edit"):
+            add("image", "image")
+        if _capability_flag(values, "image_edit_mask") or _capability_flag(
+            values, "image_mask"
+        ):
+            add("mask", "mask")
+        if _capability_flag(values, "loras"):
+            add("loras", "array")
+        sampler_choices = _capability_choices(values, "image_samplers")
+        if sampler_choices:
+            add("sampler", "sampler", choices=sampler_choices)
+        scheduler_choices = _capability_choices(values, "image_schedulers")
+        if scheduler_choices:
+            add("scheduler", "schedule", choices=scheduler_choices)
+
+    if video_enabled:
+        fps_num = _capability_number(values, "video_fps_num")
+        fps_den = _capability_number(values, "video_fps_den")
+        min_frames = _capability_number(values, "video_min_frames")
+        max_frames = _capability_number(values, "video_max_frames")
+        fps = fps_num / fps_den if fps_num and fps_den else None
+        min_seconds = min_frames / fps if min_frames is not None and fps else None
+        max_seconds = max_frames / fps if max_frames is not None and fps else None
+        add("seconds", "number", minimum=min_seconds, maximum=max_seconds)
+
+        default_size = _capability_value(values, "video_default_size", _MISSING)
+        size_metadata = (
+            {"default": default_size} if isinstance(default_size, str) else {}
+        )
+        add("size", "size", **size_metadata)
+        step_metadata = {"minimum": 1}
+        max_steps = _capability_number(values, "video_max_steps")
+        if max_steps is not None:
+            step_metadata["maximum"] = max_steps
+        default_steps = _capability_number(values, "video_default_steps")
+        if type(default_steps) is int:
+            step_metadata["default"] = default_steps
+        add("num_inference_steps", "integer", **step_metadata)
+        add("seed", "integer", nullable=True)
+
+        sampler_choices = _capability_choices(values, "video_samplers")
+        if sampler_choices:
+            add("sampler", "sampler", choices=sampler_choices)
+
+        max_ref_images = _capability_number(values, "video_max_ref_images") or 0
+        max_ref_videos = _capability_number(values, "video_max_ref_videos") or 0
+        max_ref_audios = _capability_number(values, "video_max_ref_audios") or 0
+        keyframes = _capability_flag(values, "video_keyframes")
+        input_reference = _capability_flag(values, "video_image_cond")
+        task_choices = ["t2va"]
+        if max_ref_images or max_ref_videos or max_ref_audios:
+            task_choices.append("ref2va")
+        if keyframes or input_reference:
+            task_choices.extend(("i2va", "l2va", "fl2va"))
+        add("task", "enum", choices=tuple(task_choices))
+
+        if max_ref_images:
+            add("ref_image", "reference")
+        if max_ref_videos:
+            add("ref_video", "video")
+        if max_ref_audios:
+            add("ref_audio", "audio")
+        if keyframes:
+            add("first_frame", "image")
+            add("last_frame", "image")
+        if input_reference:
+            add("input_reference", "image")
+        if _capability_flag(values, "video_guide_audio"):
+            add("guide_audio", "audio")
+            add("guide_frame", "integer")
+        if _capability_flag(values, "video_upscale"):
+            add("latent_upscale", "number", minimum=1)
+            add("upscale_refine_steps", "integer", minimum=0)
+        if _capability_flag(values, "loras"):
+            add("loras", "array")
+        if _capability_number(values, "video_shift") is not None:
+            add("shift", "number")
+        if _capability_number(values, "video_audio_shift") is not None:
+            add("audio_shift", "number")
+
+    if _capability_flag(values, "chat") and _capability_flag(values, "reasoning"):
+        efforts = tuple(
+            item
+            for item in _capability_choices(values, "reasoning_efforts")
+            if item is None or isinstance(item, str)
+        )
+        if efforts:
+            add(
+                "reasoning_effort",
+                "enum",
+                choices=efforts,
+                nullable=any(item is None for item in efforts),
+            )
+
+    return tuple(parameters)
+
+
 def normalize_capability_manifest(
     model: str, raw: Mapping[str, object]
 ) -> RadianceCapabilityManifest:
@@ -303,11 +526,17 @@ def normalize_capability_manifest(
         raise TypeError("raw capability manifest must be a mapping")
 
     sources = _collect_sources(raw)
-    _, raw_parameters = _find_parameter_container(sources)
-    parameters = tuple(
-        _normalize_parameter(name, definition)
-        for name, definition in _parameter_entries(raw_parameters)
-    )
+    try:
+        _, raw_parameters = _find_parameter_container(sources)
+    except ValueError:
+        if not _has_capability_payload(sources):
+            raise
+        parameters = _fallback_parameters(sources)
+    else:
+        parameters = tuple(
+            _normalize_parameter(name, definition)
+            for name, definition in _parameter_entries(raw_parameters)
+        )
     manifest = RadianceCapabilityManifest(
         model=model,
         schema_version=_schema_version(sources),
