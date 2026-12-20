@@ -15,11 +15,20 @@ from dataclasses import dataclass
 from importlib.machinery import ModuleSpec
 from pathlib import Path, PurePosixPath
 from types import ModuleType
-from typing import Awaitable, Callable, Literal
+from typing import Awaitable, Callable, Iterator, Literal
 
 from fastapi import APIRouter, FastAPI
-from fastapi.routing import APIRoute, iter_route_contexts
+from fastapi._body_limit import wrap_app_with_body_limit
+from fastapi.routing import (
+    APIRoute,
+    _EffectiveRouteContext,
+    _IncludedRouter,
+    _RouterIncludeContext,
+    _apply_router_form_limits,
+    iter_route_contexts,
+)
 from starlette.routing import BaseRoute
+from starlette.types import Receive, Scope, Send
 
 from services.extensions.capabilities import ExtensionCapabilityRegistrar
 from services.extensions.backend_artifacts import (
@@ -335,26 +344,122 @@ def _validate_router(app: FastAPI, router: APIRouter, prefix: str) -> None:
         extension_keys.update(keys)
 
 
-def _materialize_included_routes(route: BaseRoute) -> list[BaseRoute]:
-    effective_route_contexts = getattr(route, "effective_route_contexts", None)
-    if effective_route_contexts is None:
-        return [route]
+def _wrap_included_route_handle(
+    route: BaseRoute,
+    include_contexts: tuple[_RouterIncludeContext, ...],
+    *,
+    api_route: bool,
+) -> BaseRoute:
+    original_handle = route.handle
 
-    effective_low_priority_routes = getattr(
-        route, "effective_low_priority_routes", None
+    async def handle(scope: Scope, receive: Receive, send: Send) -> None:
+        for include_context in include_contexts:
+            _apply_router_form_limits(scope, include_context.form_limits)
+        if api_route:
+            # FastAPI's effective API-route app already contains its resolved
+            # body limit; only the inclusion's form state is missing here.
+            await original_handle(scope, receive, send)
+            return
+        limited_handle = original_handle
+        for include_context in reversed(include_contexts):
+            limited_handle = wrap_app_with_body_limit(
+                limited_handle, include_context.max_body_size
+            )
+        await limited_handle(scope, receive, send)
+
+    route.handle = handle
+    return route
+
+
+def _wrap_low_priority_context(
+    context: _EffectiveRouteContext,
+    include_contexts: tuple[_RouterIncludeContext, ...],
+) -> _EffectiveRouteContext:
+    wrapped = copy(context)
+    original_app = wrapped.app
+    assert original_app is not None
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        # Native low-priority contexts already carry their body limits.
+        for include_context in include_contexts:
+            _apply_router_form_limits(scope, include_context.form_limits)
+        await original_app(scope, receive, send)
+
+    wrapped.app = app
+    return wrapped
+
+
+def _child_included_router(
+    route: _IncludedRouter, child: _IncludedRouter
+) -> _IncludedRouter:
+    return _IncludedRouter(
+        original_router=child.original_router,
+        include_context=route.include_context.combine(child.include_context),
     )
-    if effective_low_priority_routes is not None and effective_low_priority_routes():
-        # Low-priority routes live outside effective_route_contexts(); retain
-        # the original inclusion so materialization cannot drop them.
-        return [route]
+
+
+def _iter_effective_route_contexts(
+    route: _IncludedRouter,
+    include_contexts: tuple[_RouterIncludeContext, ...],
+) -> Iterator[
+    tuple[_EffectiveRouteContext, tuple[_RouterIncludeContext, ...]]
+]:
+    for original_route in route.original_router.routes:
+        if isinstance(original_route, _IncludedRouter):
+            child = _child_included_router(route, original_route)
+            yield from _iter_effective_route_contexts(
+                child, (*include_contexts, original_route.include_context)
+            )
+            continue
+        context = route._build_effective_context(original_route)
+        if context is not None:
+            yield context, include_contexts
+
+
+def _iter_low_priority_route_contexts(
+    route: _IncludedRouter,
+    include_contexts: tuple[_RouterIncludeContext, ...],
+) -> Iterator[
+    tuple[_EffectiveRouteContext, tuple[_RouterIncludeContext, ...]]
+]:
+    for original_route in route.original_router._low_priority_routes:
+        context = route._build_effective_context(original_route)
+        if context is None:
+            continue
+        if not isinstance(original_route, APIRoute):
+            effective_route = context.starlette_route or original_route
+            context.app = wrap_app_with_body_limit(
+                effective_route.handle, route.include_context.max_body_size
+            )
+        yield context, include_contexts
+
+    for original_route in route.original_router.routes:
+        if isinstance(original_route, _IncludedRouter):
+            child = _child_included_router(route, original_route)
+            yield from _iter_low_priority_route_contexts(
+                child, (*include_contexts, original_route.include_context)
+            )
+
+
+def _materialize_included_routes(
+    route: BaseRoute,
+) -> tuple[list[BaseRoute], list[_EffectiveRouteContext]]:
+    if not isinstance(route, _IncludedRouter):
+        return [route], []
 
     # FastAPI 0.168 stores an included router as one route without a path.
     # Materialize its effective routes so existing introspection sees the same
     # paths as FastAPI's own route-context API.
     materialized_routes: list[BaseRoute] = []
-    for context in effective_route_contexts():
+    for context, include_contexts in _iter_effective_route_contexts(
+        route, (route.include_context,)
+    ):
         if context.starlette_route is not None:
-            materialized_routes.append(context.starlette_route)
+            materialized_routes.append(
+                _wrap_included_route_handle(
+                    copy(context.starlette_route), include_contexts, api_route=False
+                )
+            )
             continue
 
         original_route = context.original_route
@@ -362,7 +467,7 @@ def _materialize_included_routes(route: BaseRoute) -> list[BaseRoute]:
             # Some native route groups have no standalone effective route.
             # Retain FastAPI's inclusion path for those instead of losing their
             # routing or dependency behavior.
-            return [route]
+            return [route], []
 
         # Clone the original route to retain custom APIRoute subclasses while
         # applying the effective path, dependencies, and handler state.
@@ -372,8 +477,31 @@ def _materialize_included_routes(route: BaseRoute) -> list[BaseRoute]:
                 setattr(effective_route, name, value)
         assert context.app is not None
         effective_route.app = context.app
-        materialized_routes.append(effective_route)
-    return materialized_routes
+        materialized_routes.append(
+            _wrap_included_route_handle(
+                effective_route, include_contexts, api_route=True
+            )
+        )
+
+    low_priority_routes = [
+        _wrap_low_priority_context(context, include_contexts)
+        for context, include_contexts in _iter_low_priority_route_contexts(
+            route, (route.include_context,)
+        )
+    ]
+    return materialized_routes, low_priority_routes
+
+
+def _materialize_route_list(
+    routes: list[BaseRoute],
+) -> tuple[list[BaseRoute], list[_EffectiveRouteContext]]:
+    materialized_routes: list[BaseRoute] = []
+    low_priority_routes: list[_EffectiveRouteContext] = []
+    for route in routes:
+        routes_for_route, low_priority_for_route = _materialize_included_routes(route)
+        materialized_routes.extend(routes_for_route)
+        low_priority_routes.extend(low_priority_for_route)
+    return materialized_routes, low_priority_routes
 
 
 def _include_router_before_frontend_fallback(
@@ -384,19 +512,24 @@ def _include_router_before_frontend_fallback(
     previous_route_count = len(app.router.routes)
     try:
         app.include_router(router, prefix=prefix)
-        extension_routes = [
-            materialized_route
-            for route in app.router.routes[previous_route_count:]
-            for materialized_route in _materialize_included_routes(route)
-        ]
+        host_routes, host_low_priority_routes = _materialize_route_list(
+            app.router.routes[:previous_route_count]
+        )
+        extension_routes, extension_low_priority_routes = _materialize_route_list(
+            app.router.routes[previous_route_count:]
+        )
     except Exception:
         del app.router.routes[previous_route_count:]
         raise
-    if not extension_routes:
-        del app.router.routes[previous_route_count:]
+
+    # Normalize host inclusions too, so a fallback inside a group has an exact
+    # route index instead of making the whole group precede the extension.
+    app.router.routes[:] = host_routes
+    app.router._low_priority_routes.extend(host_low_priority_routes)
+    app.router._low_priority_routes.extend(extension_low_priority_routes)
+    if not extension_routes and not extension_low_priority_routes:
         return
 
-    del app.router.routes[previous_route_count:]
     fallback_index = next(
         (
             index
