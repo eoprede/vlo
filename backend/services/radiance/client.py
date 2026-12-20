@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import urllib.parse
 from collections.abc import AsyncIterator, Mapping
 from contextlib import ExitStack
 from pathlib import Path
@@ -109,6 +110,22 @@ class RadianceClient:
                 raise ValueError("Radiance model entries must be objects")
             models.append(dict(item))
         return models
+
+    async def load_model(self, model: str) -> dict[str, object]:
+        """Explicitly initialize a model through Radiance's admin API."""
+
+        encoded_model = urllib.parse.quote(model, safe="")
+        response = await self._client.post(f"/admin/models/{encoded_model}/load")
+        response.raise_for_status()
+        if not response.content:
+            return {}
+        try:
+            payload = response.json()
+        except (ValueError, json.JSONDecodeError):
+            return {"response": response.text}
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return {"response": payload}
 
     async def get_capabilities(self, model: str) -> RadianceCapabilityManifest:
         cached = get_cached_capability_manifest(model)

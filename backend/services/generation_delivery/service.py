@@ -10,7 +10,7 @@ import time
 import urllib.parse
 import uuid
 from pathlib import Path
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,6 +30,15 @@ from services.model_work.comfyui_admission import (
 from services.model_work.locality import comfy_resource_key
 
 logger = logging.getLogger(__name__)
+
+# One identity per backend process. Radiance job snapshots and the delivery
+# WebSocket handshake use the same value so clients can detect a restart.
+BACKEND_INSTANCE_ID = uuid.uuid4().hex
+
+
+def get_backend_instance_id() -> str:
+    return BACKEND_INSTANCE_ID
+
 
 GENERATION_HOLDING_ROOT = RUNTIME_ROOT / "generation_holding"
 GENERATION_HOLDING_ROOT.mkdir(parents=True, exist_ok=True)
@@ -480,6 +489,7 @@ class GenerationHoldingService:
         # prompt_id -> monotonic time the cancellation was recorded. See
         # `note_prompts_cancelled` for why intent has to be remembered.
         self._cancelled_prompt_ids: dict[str, float] = {}
+        self._provider_events: dict[str, dict[str, Any]] = {}
 
     async def _ensure_loaded(self) -> None:
         reattach_manifests: list[dict[str, Any]] = []
@@ -1556,12 +1566,14 @@ class GenerationHoldingService:
             file_path = self._delivery_root(project_id, delivery_id) / category / storage_name
             return file_path if file_path.is_file() else None
 
-    async def attach_consumer(self, project_id: str, websocket: WebSocket) -> None:
+    async def attach_consumer(
+        self, project_id: str, websocket: WebSocket, *, handshake: bool = False
+    ) -> None:
         await self._ensure_loaded()
         consumer = _ProjectConsumer(project_id, websocket)
 
         await websocket.accept()
-        await self._register_consumer(consumer)
+        await self._register_consumer(consumer, handshake=handshake)
 
         try:
             while True:
@@ -1644,7 +1656,9 @@ class GenerationHoldingService:
         except asyncio.CancelledError:
             pass
 
-    async def _register_consumer(self, consumer: _ProjectConsumer) -> None:
+    async def _register_consumer(
+        self, consumer: _ProjectConsumer, *, handshake: bool = False
+    ) -> None:
         async with self._lock:
             consumers = self._project_consumers.setdefault(consumer.project_id, [])
             consumers.append(consumer)
@@ -1664,20 +1678,62 @@ class GenerationHoldingService:
                 },
             )
 
+        if handshake:
+            instance_id = get_backend_instance_id()
+            await self._send_payload(
+                consumer,
+                {
+                    "type": "handshake",
+                    "data": {"instance_id": instance_id, "instanceId": instance_id},
+                },
+            )
+
         await self._send_payload(
             consumer,
             {"type": "lease_state", "data": {"project_id": consumer.project_id, "active": True}},
         )
+        snapshot_data = {
+            "project_id": consumer.project_id,
+            "deliveries": await self.list_project_deliveries(consumer.project_id),
+        }
+        if handshake:
+            snapshot_data["instance_id"] = get_backend_instance_id()
         await self._send_payload(
             consumer,
-            {
-                "type": "snapshot",
-                "data": {
-                    "project_id": consumer.project_id,
-                    "deliveries": await self.list_project_deliveries(consumer.project_id),
-                },
-            },
+            {"type": "snapshot", "data": snapshot_data},
         )
+
+    async def publish_provider_event(
+        self, event: object, project_id: str | None = None
+    ) -> dict[str, Any]:
+        """Publish a normalized provider event through the existing socket seam."""
+
+        if hasattr(event, "to_dict"):
+            payload = dict(event.to_dict())  # type: ignore[attr-defined]
+        elif isinstance(event, Mapping):
+            payload = dict(event)
+        else:
+            raise TypeError("provider delivery events must be mappings or event objects")
+        generation_id = payload.get("generation_id")
+        if isinstance(generation_id, str) and generation_id:
+            self._provider_events[generation_id] = payload
+        message = {"type": "radiance_event", "data": payload}
+        if project_id is not None:
+            await self._broadcast_payload(project_id, message)
+            return payload
+
+        async with self._lock:
+            consumers = [
+                consumer
+                for project_consumers in self._project_consumers.values()
+                for consumer in project_consumers
+            ]
+        for consumer in consumers:
+            await self._send_payload(consumer, message)
+        return payload
+
+    def provider_event_snapshot(self) -> list[dict[str, Any]]:
+        return [dict(event) for event in self._provider_events.values()]
 
     async def _unregister_consumer(self, consumer: _ProjectConsumer) -> None:
         replacement: _ProjectConsumer | None = None
@@ -2532,7 +2588,45 @@ class GenerationHoldingService:
             self._monitor_tasks.pop(delivery_id, None)
 
 
+class ProviderNeutralDeliveryService:
+    """Provider-neutral facade over the existing WebSocket fan-out owner."""
+
+    def __init__(self, delegate: GenerationHoldingService | None = None) -> None:
+        self._delegate = delegate
+
+    def _get_delegate(self) -> GenerationHoldingService:
+        return self._delegate or generation_holding_service
+
+    async def publish_event(
+        self, event: object, project_id: str | None = None
+    ) -> dict[str, Any]:
+        return await self._get_delegate().publish_provider_event(event, project_id)
+
+    async def publish_provider_event(
+        self, event: object, project_id: str | None = None
+    ) -> dict[str, Any]:
+        return await self.publish_event(event, project_id)
+
+    async def publish(
+        self, event: object, project_id: str | None = None
+    ) -> dict[str, Any]:
+        return await self.publish_event(event, project_id)
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        return self._get_delegate().provider_event_snapshot()
+
+
 generation_holding_service = GenerationHoldingService()
+provider_neutral_delivery_service = ProviderNeutralDeliveryService(
+    generation_holding_service
+)
 
 
-__all__ = ["GenerationHoldingService", "generation_holding_service"]
+__all__ = [
+    "BACKEND_INSTANCE_ID",
+    "GenerationHoldingService",
+    "ProviderNeutralDeliveryService",
+    "generation_holding_service",
+    "get_backend_instance_id",
+    "provider_neutral_delivery_service",
+]

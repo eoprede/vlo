@@ -1,0 +1,299 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from services.radiance.capabilities import clear_capability_manifest_cache
+from services.radiance.client import RadianceClient
+from services.radiance.requests import (
+    RadianceAssetReference,
+    RadianceGenerationRequest,
+    RadianceImageEvent,
+)
+from services.radiance.types import RadianceCapabilityManifest
+
+
+@pytest.fixture(autouse=True)
+def clear_radiance_state():
+    clear_capability_manifest_cache()
+    yield
+    clear_capability_manifest_cache()
+
+
+def _manifest_payload(model: str = "model") -> dict[str, object]:
+    return {
+        "data": [
+            {
+                "id": model,
+                "capabilities": {
+                    "parameters": {
+                        "prompt": {"type": "string", "required": True},
+                        "steps": {"type": "integer", "minimum": 0, "maximum": 10},
+                    }
+                },
+            }
+        ]
+    }
+
+
+def _client(handler) -> RadianceClient:
+    http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://radiance.test"
+    )
+    return RadianceClient("http://radiance.test", http_client=http_client)
+
+
+def _write_project(root: Path) -> None:
+    project = root / "project"
+    assets = project / "assets"
+    assets.mkdir(parents=True)
+    (assets / "first.png").write_bytes(b"first image")
+    (assets / "second.png").write_bytes(b"second image")
+    (assets / "guide.wav").write_bytes(b"guide audio")
+    (assets / "notes.txt").write_text("not media", encoding="utf-8")
+    (project / "project.json").write_text(
+        json.dumps(
+            {
+                "id": "project",
+                "assets": {
+                    "first": {"id": "first", "type": "image", "src": "assets/first.png"},
+                    "second": {"id": "second", "type": "image", "src": "assets/second.png"},
+                    "guide": {"id": "guide", "type": "audio", "src": "assets/guide.wav"},
+                    "notes": {"id": "notes", "type": "effect", "src": "assets/notes.txt"},
+                    "missing": {"id": "missing", "type": "image", "src": "assets/missing.png"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.anyio
+async def test_image_generation_returns_normalized_delivery_events() -> None:
+    from services.radiance.provider import RadianceProvider
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=_manifest_payload())
+        assert request.url.path == "/v1/images/generations"
+        assert json.loads(request.content)["steps"] == 0
+        return httpx.Response(200, json={"data": [{"b64_json": "final-image"}]})
+
+    async with _client(handler) as client:
+        provider = RadianceProvider(client=client)
+        events = await provider.generate(
+            RadianceGenerationRequest(
+                model="model", prompt="hello", parameters={"steps": 0}
+            )
+        )
+
+    assert [event.status for event in events] == ["completed"]
+    assert events[0].data["b64_json"] == "final-image"
+    assert events[0].generation_id
+
+
+@pytest.mark.anyio
+async def test_image_editing_resolves_ordered_assets_and_multipart_fields(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from services.radiance import media
+    from services.radiance.provider import RadianceProvider
+
+    _write_project(tmp_path)
+    monkeypatch.setattr(media, "PROJECTS_ROOT", tmp_path)
+    references = (
+        RadianceAssetReference("first", "edit_image"),
+        RadianceAssetReference("second", "edit_image"),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=_manifest_payload())
+        assert request.url.path == "/v1/images/edits"
+        body = request.content.decode("latin-1")
+        assert body.count('name="image"') == 2
+        assert body.index("first.png") < body.index("second.png")
+        return httpx.Response(200, json={"data": [{"b64_json": "edited"}]})
+
+    async with _client(handler) as client:
+        provider = RadianceProvider(client=client)
+        events = await provider.generate(
+            RadianceGenerationRequest(
+                model="model",
+                prompt="edit",
+                operation="edit",
+                references=references,
+            )
+        )
+
+    assert [event.status for event in events] == ["completed"]
+    assert events[0].data["b64_json"] == "edited"
+
+
+@pytest.mark.anyio
+async def test_video_submission_is_normalized() -> None:
+    from services.radiance.provider import RadianceProvider
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=_manifest_payload())
+        assert request.method == "POST" and request.url.path == "/v1/videos"
+        return httpx.Response(200, json={"id": "video-1", "status": "queued"})
+
+    async with _client(handler) as client:
+        provider = RadianceProvider(client=client)
+        events = await provider.generate(
+            RadianceGenerationRequest(model="model", prompt="video", operation="video")
+        )
+
+    assert len(events) == 1
+    assert events[0].status == "queued"
+    assert events[0].job_id == "video-1"
+    assert provider.list_jobs()[0]["job_id"] == "video-1"
+
+
+def test_media_resolver_rejects_missing_unsupported_and_mismapped_assets(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from services.radiance import media
+    from services.radiance.media import resolve_media_inputs
+
+    _write_project(tmp_path)
+    monkeypatch.setattr(media, "PROJECTS_ROOT", tmp_path)
+
+    with pytest.raises(ValueError, match="not found"):
+        resolve_media_inputs([RadianceAssetReference("unknown")])
+    with pytest.raises(ValueError, match="unsupported"):
+        resolve_media_inputs([RadianceAssetReference("notes")])
+    with pytest.raises(FileNotFoundError):
+        resolve_media_inputs([RadianceAssetReference("missing")])
+    with pytest.raises(ValueError, match="kind"):
+        resolve_media_inputs([RadianceAssetReference("guide", "edit_image")])
+
+
+def test_media_resolver_preserves_order_and_distinct_media_kinds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from services.radiance import media
+    from services.radiance.media import resolve_media_inputs
+
+    _write_project(tmp_path)
+    monkeypatch.setattr(media, "PROJECTS_ROOT", tmp_path)
+
+    resolved = resolve_media_inputs(
+        [
+            RadianceAssetReference("second", "reference"),
+            RadianceAssetReference("guide", "song_guide"),
+            RadianceAssetReference("first", "keyframe", position="first"),
+        ]
+    )
+
+    assert [item.asset_id for item in resolved] == ["second", "guide", "first"]
+    assert [item.kind for item in resolved] == ["reference", "song_guide", "keyframe"]
+    assert resolved[0].media_type == "image/png"
+    assert resolved[1].media_type == "audio/wav"
+    assert resolved[2].position == "first"
+
+
+@pytest.mark.anyio
+async def test_capability_refresh_is_separate_from_cold_model_initialization() -> None:
+    from services.radiance.provider import RadianceProvider
+
+    model_requests = 0
+    load_requests = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal model_requests, load_requests
+        if request.url.path == "/v1/models":
+            model_requests += 1
+            return httpx.Response(200, json=_manifest_payload())
+        assert request.method == "POST" and request.url.path == "/admin/models/model/load"
+        load_requests += 1
+        return httpx.Response(204)
+
+    async with _client(handler) as client:
+        provider = RadianceProvider(client=client)
+        await provider.refresh_capabilities("model")
+        assert load_requests == 0
+        await provider.refresh_capabilities("model", load_model=True)
+        assert load_requests == 1
+
+    assert model_requests == 2
+
+
+def test_image_event_normalization_preserves_provider_payload() -> None:
+    from services.radiance.provider import normalize_image_event
+
+    event = normalize_image_event(
+        "generation-1",
+        RadianceImageEvent("image_generation.partial_image", {"url": "partial.png"}),
+    )
+
+    assert event.status == "partial"
+    assert event.event == "image_generation.partial_image"
+    assert event.data["url"] == "partial.png"
+    assert event.to_dict()["generation_id"] == "generation-1"
+
+
+@pytest.mark.anyio
+async def test_video_multipart_uses_ordered_resolved_asset_ids(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from services.radiance import media
+    from services.radiance.provider import RadianceProvider
+
+    _write_project(tmp_path)
+    monkeypatch.setattr(media, "PROJECTS_ROOT", tmp_path)
+    references = (
+        RadianceAssetReference("first", "reference"),
+        RadianceAssetReference("second", "reference"),
+        RadianceAssetReference("guide", "song_guide"),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=_manifest_payload())
+        assert request.method == "POST" and request.url.path == "/v1/videos"
+        body = request.content.decode("latin-1")
+        assert body.index('name="ref_image_1"') < body.index('name="ref_image_2"')
+        assert body.index('name="ref_image_2"') < body.index('name="guide_audio"')
+        assert 'name="task"' in body and "ref2va" in body
+        return httpx.Response(200, json={"id": "video-1", "status": "queued"})
+
+    async with _client(handler) as client:
+        provider = RadianceProvider(client=client)
+        events = await provider.generate(
+            RadianceGenerationRequest(
+                model="model",
+                prompt="video",
+                operation="video",
+                references=references,
+            )
+        )
+
+    assert events[0].job_id == "video-1"
+
+
+@pytest.mark.anyio
+async def test_cancel_accepts_a_radiance_job_id() -> None:
+    from services.radiance.provider import RadianceProvider
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=_manifest_payload())
+        if request.method == "POST" and request.url.path == "/v1/videos":
+            return httpx.Response(200, json={"id": "video-1", "status": "running"})
+        assert request.method == "DELETE" and request.url.path == "/v1/videos/video-1"
+        return httpx.Response(204)
+
+    async with _client(handler) as client:
+        provider = RadianceProvider(client=client)
+        await provider.generate(
+            RadianceGenerationRequest(model="model", prompt="video", operation="video")
+        )
+        cancelled = await provider.cancel("video-1")
+
+    assert cancelled["status"] == "cancelled"

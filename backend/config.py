@@ -33,6 +33,13 @@ EXTENSION_STATE_DIR = Path(
 PROJECTS_ROOT.mkdir(parents=True, exist_ok=True)
 RUNTIME_ROOT.mkdir(parents=True, exist_ok=True)
 
+# Radiance is called only by the backend; browsers use the /radiance routes.
+RADIANCE_URL = (
+    os.environ.get("RADIANCE_URL", "").strip()
+    or "http://192.168.1.110:8000/"
+)
+RADIANCE_API_KEY = os.environ.get("RADIANCE_API_KEY", "").strip() or None
+
 # ComfyUI configuration
 COMFYUI_URL = os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188")
 _comfyui_install_dir = os.environ.get("COMFYUI_INSTALL_DIR", "").strip()

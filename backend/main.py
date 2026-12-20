@@ -26,6 +26,7 @@ from routers.sam_audio import router as sam_audio_router
 from routers.beats import router as beats_router
 from routers.downloads import router as downloads_router
 from routers.generation_delivery import router as generation_delivery_router
+from routers.radiance import router as radiance_router
 from routers.runtime_capabilities import router as runtime_capabilities_router
 from routers.app_lifecycle import router as app_lifecycle_router
 from routers.app_settings import (
@@ -58,6 +59,7 @@ from services.ai_models.health import app_status_providers
 from services.model_registry import is_comfyui_model_downloads_enabled
 from services.gen_pipeline.prepared_media import sweep_prepared_media
 from services.generation_delivery import generation_holding_service
+from services.radiance.provider import close_radiance_provider
 from services.model_work import get_model_work_coordinator
 from services.sam_audio import sam_audio_service
 
@@ -141,7 +143,10 @@ async def application_lifespan(application: FastAPI):
                     try:
                         await runtime.stop()
                     finally:
-                        await close_http_client()
+                        try:
+                            await close_radiance_provider()
+                        finally:
+                            await close_http_client()
 
 
 app = FastAPI(lifespan=application_lifespan)
@@ -153,6 +158,7 @@ app.include_router(sam_audio_router)
 app.include_router(beats_router)
 app.include_router(downloads_router)
 app.include_router(generation_delivery_router)
+app.include_router(radiance_router)
 app.include_router(extensions_router)
 app.include_router(app_settings_router)
 app.include_router(runtime_capabilities_router)
