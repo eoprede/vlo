@@ -1195,6 +1195,36 @@ class GenerationQueue:
         entry = self._entry_for(generation_id)
         return entry.to_dict() if entry is not None else None
 
+    def get_output_path(self, generation_id: str, filename: str) -> Path | None:
+        """Resolve a finalized output without exposing arbitrary filesystem paths."""
+
+        if not filename or filename in {".", ".."} or Path(filename).name != filename:
+            return None
+        entry = self._entry_for(generation_id)
+        if entry is None:
+            return None
+        candidates = list(entry.output_paths)
+        media_outputs = entry.manifest.media_metadata.get("outputs", [])
+        if isinstance(media_outputs, (list, tuple)):
+            for item in media_outputs:
+                if not isinstance(item, Mapping) or item.get("filename") != filename:
+                    continue
+                path = item.get("path")
+                if isinstance(path, str):
+                    candidates.append(Path(path))
+        if self.output_dir is not None:
+            candidates.append(self.output_dir / filename)
+        for candidate in candidates:
+            if candidate.name != filename:
+                continue
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if resolved.is_file():
+                return resolved
+        return None
+
     def get_manifest(self, generation_id: str) -> GenerationManifest | None:
         entry = self._entry_for(generation_id)
         return entry.manifest if entry is not None else None

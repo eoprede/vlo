@@ -20,6 +20,35 @@ export interface RadianceRefreshOptions extends RadianceRequestOptions {
   loadModel?: boolean;
 }
 
+const VLO_OUTPUT_PREFIXES = [
+  `${API_BASE_URL}/radiance/`,
+  "/radiance/",
+  `${API_BASE_URL}/app/generation-delivery/`,
+  "/app/generation-delivery/",
+];
+
+function isVloOutputPath(path: string): boolean {
+  return VLO_OUTPUT_PREFIXES.some((prefix) => path.startsWith(prefix));
+}
+
+export function radianceOutputUrl(generationId: string, filename: string): string {
+  return `${API_BASE_URL}/radiance/outputs/${encodeURIComponent(generationId)}/${encodeURIComponent(filename)}`;
+}
+
+/** Keep only VLO-owned download URLs; provider URLs are never fetched by the browser. */
+export function resolveVloOutputUrl(value: string): string | null {
+  if (value.startsWith("/") && isVloOutputPath(value)) return value;
+  try {
+    const parsed = new URL(value);
+    if (isVloOutputPath(parsed.pathname)) {
+      return `${parsed.pathname}${parsed.search}`;
+    }
+  } catch {
+    // Relative provider paths are not VLO delivery URLs either.
+  }
+  return null;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -205,8 +234,13 @@ export async function uploadRadianceAsset(
 /** Download a finalized provider output through VLO, never directly from Radiance. */
 export async function fetchRadianceOutputAsFile(
   output: GenerationJobOutput,
+  generationId?: string,
 ): Promise<File> {
-  const response = await fetch(output.download_url ?? output.viewUrl);
+  const candidate = output.download_url ?? output.viewUrl;
+  const downloadUrl = candidate ? resolveVloOutputUrl(candidate) : null;
+  const response = await fetch(
+    downloadUrl ?? radianceOutputUrl(generationId ?? "output", output.filename),
+  );
   if (!response.ok) throw await responseError("Radiance output download", response);
   const blob = await response.blob();
   return new File([blob], output.filename, {

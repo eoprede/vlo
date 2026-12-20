@@ -5,6 +5,7 @@ import type {
   RadianceCapabilityManifest,
   RadianceGenerationController,
   RadianceGenerationJob,
+  RadianceParameterDefinition,
 } from "../../radiance/types";
 import { RadianceGenerationPanel } from "../RadianceGenerationPanel";
 
@@ -81,6 +82,38 @@ function makeController(
     refreshQueue: vi.fn(),
     ...overrides,
   } as RadianceGenerationController;
+}
+
+function parameter(
+  name: string,
+  dataType: string,
+  overrides: Partial<RadianceParameterDefinition> = {},
+): RadianceParameterDefinition {
+  return {
+    name,
+    data_type: dataType,
+    api_field: name,
+    required: false,
+    advanced: false,
+    depends_on: [],
+    nullable: false,
+    minimum: null,
+    maximum: null,
+    choices: [],
+    ...overrides,
+  };
+}
+
+function capabilityManifest(
+  parameters: RadianceCapabilityManifest["parameters"],
+  capabilities: Record<string, unknown> = {},
+): RadianceCapabilityManifest {
+  return {
+    model: "model-a",
+    schema_version: 1,
+    capabilities,
+    parameters,
+  };
 }
 
 describe("RadianceGenerationPanel", () => {
@@ -202,5 +235,101 @@ describe("RadianceGenerationPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel queued-1" }));
     expect(cancel).toHaveBeenNthCalledWith(1, "active-1");
     expect(cancel).toHaveBeenNthCalledWith(2, "queued-1");
+  });
+
+  it("does not duplicate core prompt controls", () => {
+    render(
+      <RadianceGenerationPanel
+        controller={makeController({
+          manifest: capabilityManifest([parameter("prompt", "string")]),
+        })}
+      />,
+    );
+
+    expect(screen.getAllByLabelText("Prompt")).toHaveLength(1);
+  });
+
+  it("evaluates prompt dependencies from the dedicated prompt", () => {
+    render(
+      <RadianceGenerationPanel
+        controller={makeController({
+          manifest: capabilityManifest([
+            parameter("prompt", "string"),
+            parameter("guidance", "number", { depends_on: ["prompt"] }),
+          ]),
+        })}
+      />,
+    );
+
+    const promptFields = screen.getAllByLabelText("Prompt");
+    fireEvent.change(promptFields[0], { target: { value: "a prompt" } });
+
+    expect(screen.getByLabelText("Guidance")).toBeInTheDocument();
+  });
+
+  it("evaluates media dependencies from ordered references", () => {
+    const mediaManifest = capabilityManifest([
+      parameter("prompt", "string"),
+      parameter("first_frame", "image"),
+      parameter("guide", "string", { depends_on: ["first_frame"] }),
+    ]);
+    const { rerender } = render(
+      <RadianceGenerationPanel
+        controller={makeController({ manifest: mediaManifest, operation: "video" })}
+      />,
+    );
+    expect(screen.queryByLabelText("Guide")).not.toBeInTheDocument();
+
+    rerender(
+      <RadianceGenerationPanel
+        controller={makeController({
+          manifest: mediaManifest,
+          operation: "video",
+          references: [{ assetId: "first-asset", mediaKind: "keyframe", position: "first" }],
+        })}
+      />,
+    );
+
+    expect(screen.getByLabelText("Guide")).toBeInTheDocument();
+  });
+
+  it("keeps default media pickers when only operation capabilities are declared", () => {
+    const { container } = render(
+      <RadianceGenerationPanel
+        controller={makeController({
+          manifest: capabilityManifest(
+            [parameter("prompt", "string")],
+            { imageGeneration: true, imageEditing: false },
+          ),
+        })}
+      />,
+    );
+
+    expect(container.querySelector('[data-media-kind="reference"]')).not.toBeNull();
+  });
+
+  it("derives operation and media availability from the manifest", () => {
+    const availableManifest = capabilityManifest(
+      [parameter("prompt", "string")],
+      {
+        imageGeneration: true,
+        imageEditing: false,
+        videoGeneration: true,
+        keyframes: true,
+        songGuide: false,
+      },
+    );
+    const { container } = render(
+      <RadianceGenerationPanel
+        controller={makeController({ manifest: availableManifest, operation: "video" })}
+      />,
+    );
+
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "Operation" }));
+    expect(screen.queryByRole("option", { name: "Image editing" })).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Video generation" })).toBeInTheDocument();
+    expect(container.querySelector('[data-media-kind="keyframe"]')).not.toBeNull();
+    expect(container.querySelector('[data-media-kind="song_guide"]')).toBeNull();
+    expect(container.querySelector('[data-media-kind="mask"]')).toBeNull();
   });
 });

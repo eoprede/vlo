@@ -18,16 +18,19 @@ const mocks = vi.hoisted(() => ({
   uploadAsset: vi.fn(),
 }));
 
-vi.mock("../../services/radianceBackendApi", () => ({
-  RADIANCE_BACKEND_INSTANCE_STORAGE_KEY: "vlo.radiance.backendInstanceId",
-  listRadianceModels: mocks.listModels,
-  getRadianceCapabilities: mocks.getCapabilities,
-  refreshRadianceCapabilities: mocks.refreshCapabilities,
-  generateRadiance: mocks.generate,
-  getRadianceJobs: mocks.getJobs,
-  cancelRadianceGeneration: mocks.cancel,
-  uploadRadianceAsset: mocks.uploadAsset,
-}));
+vi.mock("../../services/radianceBackendApi", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../services/radianceBackendApi")>();
+  return {
+    ...actual,
+    listRadianceModels: mocks.listModels,
+    getRadianceCapabilities: mocks.getCapabilities,
+    refreshRadianceCapabilities: mocks.refreshCapabilities,
+    generateRadiance: mocks.generate,
+    getRadianceJobs: mocks.getJobs,
+    cancelRadianceGeneration: mocks.cancel,
+    uploadRadianceAsset: mocks.uploadAsset,
+  };
+});
 
 vi.mock("../../useGenerationStore", () => ({
   useGenerationStore: Object.assign(
@@ -381,5 +384,162 @@ describe("useRadianceGeneration", () => {
     });
     expect(mocks.cancel).toHaveBeenCalledWith("generation-queued");
     expect(mocks.cancel).toHaveBeenCalledWith("generation-old");
+  });
+
+  it("submits capability names when api_field aliases differ", async () => {
+    const aliased = manifest("model-a");
+    aliased.parameters = [
+      ...aliased.parameters,
+      {
+        name: "cfg",
+        data_type: "number",
+        api_field: "guidance_scale",
+        required: false,
+        advanced: false,
+        depends_on: [],
+        nullable: false,
+        minimum: 0,
+        maximum: 10,
+        choices: [],
+      },
+    ];
+    mocks.getCapabilities.mockResolvedValue(aliased);
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    await waitFor(() => expect(result.current.manifest?.model).toBe("model-a"));
+
+    act(() => result.current.setParameter("cfg", 0));
+    await act(async () => {
+      await result.current.generate();
+    });
+
+    const request = mocks.generate.mock.calls[0][0];
+    expect(request.parameters).toMatchObject({ cfg: 0 });
+    expect(request.parameters).not.toHaveProperty("guidance_scale");
+    expect(request.overriddenParameters).toMatchObject({ cfg: 0 });
+  });
+
+  it("filters hidden references when the operation changes", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    await waitFor(() => expect(result.current.manifest?.model).toBe("model-a"));
+
+    act(() => {
+      result.current.setOperation("edit");
+      result.current.setReferences([
+        { assetId: "mask-asset", mediaKind: "mask" },
+        { assetId: "edit-asset", mediaKind: "edit_image" },
+      ]);
+    });
+    act(() => result.current.setOperation("video"));
+
+    expect(result.current.references).toEqual([
+      { assetId: "edit-asset", mediaKind: "edit_image" },
+    ]);
+  });
+
+  it("does not rehydrate unknown backend jobs on browser reload", async () => {
+    mocks.getJobs.mockResolvedValue({
+      instance_id: "instance-1",
+      jobs: [
+        {
+          generation_id: "backend-only",
+          project_id: "project-1",
+          status: "running",
+          operation: "video",
+          model: "model-a",
+        },
+      ],
+      active: [{ generation_id: "backend-only" }],
+      pending: [],
+      queue: {
+        ...emptyQueue(),
+        active: [{ generation_id: "backend-only" }],
+        active_count: 1,
+      },
+    });
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+
+    await waitFor(() => expect(result.current.queue.activeCount).toBe(1));
+
+    expect(result.current.jobs).toEqual([]);
+    expect(result.current.activeJob).toBeNull();
+    expect(mocks.generate).not.toHaveBeenCalled();
+  });
+
+  it("normalizes provider URL and finalized path outputs to VLO URLs", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    act(() => result.current.setOperation("video"));
+
+    act(() =>
+      socket.emit({
+        type: "radiance_event",
+        data: {
+          generation_id: "generation-url",
+          status: "completed",
+          data: { url: "http://192.168.1.110:8000/v1/images/result.png" },
+        },
+      }),
+    );
+    await waitFor(() => {
+      const job = result.current.jobs.find((candidate) => candidate.generationId === "generation-url");
+      expect(job?.outputs).toHaveLength(1);
+    });
+    const urlOutput = result.current.jobs
+      .find((candidate) => candidate.generationId === "generation-url")?.outputs[0];
+    expect(urlOutput?.url).toMatch(/^\/radiance\/outputs\/generation-url\//);
+    expect(urlOutput?.url).toMatch(/\.mp4$/);
+    expect(urlOutput?.url).not.toContain("192.168.1.110");
+
+    act(() =>
+      socket.emit({
+        type: "radiance_event",
+        data: {
+          generation_id: "generation-path",
+          status: "succeeded",
+          data: {
+            filename: "result.mp4",
+            path: "/tmp/result.mp4",
+            mime_type: "video/mp4",
+          },
+        },
+      }),
+    );
+    await waitFor(() => {
+      const job = result.current.jobs.find((candidate) => candidate.generationId === "generation-path");
+      expect(job?.outputs[0]?.url).toBe("/radiance/outputs/generation-path/result.mp4");
+    });
+  });
+
+  it("consumes normalized VLO delivery updates", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    const viewUrl = "/app/generation-delivery/projects/project-1/deliveries/delivery-1/files/outputs/result.png";
+
+    act(() =>
+      socket.emit({
+        type: "delivery_update",
+        data: {
+          delivery: {
+            delivery_id: "delivery-1",
+            project_id: "project-1",
+            prompt_id: "generation-delivery",
+            status: "completed_pending_ack",
+            generation_metadata: { source: "generated", workflowName: "", inputs: [] },
+            delivery_context: { provider: "radiance" },
+            workflow_source_id: "workflow-1",
+            outputs: [{ filename: "result.png", subfolder: "", type: "output", viewUrl }],
+            preview_frames: [],
+          },
+        },
+      }),
+    );
+
+    await waitFor(() => {
+      const job = result.current.jobs.find((candidate) => candidate.generationId === "generation-delivery");
+      expect(job?.outputs[0]?.url).toBe(viewUrl);
+    });
   });
 });

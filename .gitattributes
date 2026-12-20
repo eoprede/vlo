@@ -233,6 +233,9 @@
 /frontend/src/features/generation/services/radianceBackendApi.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/types.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/index.ts extension-surface=adapter
+/frontend/src/features/generation/radiance/capabilities.ts extension-surface=adapter
+/backend/routers/radiance.py extension-surface=adapter
+/backend/services/radiance/jobs.py extension-surface=adapter
 # Clone-time effect application (§N2b). The bridge decides which node ids are
 # addressable and which writes fail closed, so it defines what the effect union
 # above can actually promise.

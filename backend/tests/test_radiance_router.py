@@ -178,6 +178,28 @@ def test_generation_delivery_websocket_handshake_contains_instance_id(
     assert handshake["data"]["instance_id"] == get_backend_instance_id()
 
 
+def test_output_route_serves_finalized_files_through_vlo(
+    radiance_app, tmp_path: Path
+) -> None:
+    app, provider = radiance_app
+    output = tmp_path / "result.png"
+    output.write_bytes(b"final image")
+
+    class Queue:
+        def get_output_path(self, generation_id: str, filename: str):
+            if (generation_id, filename) == ("generation-1", "result.png"):
+                return output
+            return None
+
+    provider.generation_queue = Queue()
+    client = TestClient(app)
+
+    response = client.get("/radiance/outputs/generation-1/result.png")
+    assert response.status_code == 200
+    assert response.content == b"final image"
+    assert client.get("/radiance/outputs/generation-1/missing.png").status_code == 404
+
+
 @pytest.mark.anyio
 async def test_provider_neutral_delivery_service_publishes_event_log(
     tmp_path: Path,

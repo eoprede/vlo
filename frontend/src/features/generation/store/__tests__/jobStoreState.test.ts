@@ -96,7 +96,7 @@ describe("buildJobStoreState", () => {
 
     await state.importOutput("job-1", 0);
 
-    expect(mocks.fetchRadianceOutputAsFile).toHaveBeenCalledWith(output);
+    expect(mocks.fetchRadianceOutputAsFile).toHaveBeenCalledWith(output, "job-1");
     expect(mocks.fetchOutputAsFile).not.toHaveBeenCalled();
     expect(mocks.addLocalAsset).toHaveBeenCalledWith(file);
   });

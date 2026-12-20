@@ -167,6 +167,11 @@ async def test_video_progress_download_and_manifest_persistence(tmp_path: Path) 
     assert job["progress"] == 1.0
     assert provider.client.downloads[0][0] == "video-1"
     assert (tmp_path / "outputs" / f"{generation_id}.mp4").read_bytes() == b"completed video"
+    assert queue.get_output_path(generation_id, f"{generation_id}.mp4") == (
+        tmp_path / "outputs" / f"{generation_id}.mp4"
+    )
+    assert queue.get_output_path(generation_id, "missing.mp4") is None
+    assert queue.get_output_path("missing-generation", f"{generation_id}.mp4") is None
     manifest_path = tmp_path / "manifests" / f"{generation_id}.json"
     persisted = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert persisted["submitted_parameters"] == {"seed": 123}

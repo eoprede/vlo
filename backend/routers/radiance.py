@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Mapping
 
 import httpx
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from services.generation_delivery.service import (
@@ -286,6 +286,17 @@ async def cancel_radiance_generation(request: RadianceCancelInput):
         return await get_radiance_provider().cancel(generation_id)
     except Exception as exc:
         raise _error_response(exc) from exc
+
+
+@router.get("/outputs/{generation_id}/{filename}")
+async def get_radiance_output(generation_id: str, filename: str):
+    provider = get_radiance_provider()
+    queue = getattr(provider, "generation_queue", None)
+    get_output_path = getattr(queue, "get_output_path", None)
+    path = get_output_path(generation_id, filename) if callable(get_output_path) else None
+    if path is None:
+        raise HTTPException(status_code=404, detail="Output not found")
+    return FileResponse(path)
 
 
 @router.get("/jobs")

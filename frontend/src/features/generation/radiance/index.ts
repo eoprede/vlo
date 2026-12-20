@@ -1,3 +1,11 @@
+export {
+  availableMediaKinds,
+  availableOperations,
+  filterReferencesForOperation,
+  isCoreParameter,
+  isMediaParameter,
+  referenceMediaFields,
+} from "./capabilities";
 export type {
   RadianceCapabilityManifest,
   RadianceDeliveryEvent,

@@ -5,7 +5,10 @@ import { useProjectStore } from "../../project";
 import { useAssetStore } from "../../userAssets";
 import { useGenerationStore } from "../useGenerationStore";
 import { GenerationDeliveryWebSocket } from "../services/GenerationDeliveryWebSocket";
-import type { GenerationDeliveryMessage } from "../services/generationDeliveryApi";
+import type {
+  GenerationDeliveryManifest,
+  GenerationDeliveryMessage,
+} from "../services/generationDeliveryApi";
 import {
   generateRadiance,
   getRadianceCapabilities,
@@ -14,6 +17,8 @@ import {
   refreshRadianceCapabilities,
   cancelRadianceGeneration,
   uploadRadianceAsset,
+  radianceOutputUrl,
+  resolveVloOutputUrl,
   RADIANCE_BACKEND_INSTANCE_STORAGE_KEY,
 } from "../services/radianceBackendApi";
 import type {
@@ -30,6 +35,7 @@ import type {
   RadianceReferenceInput,
 } from "../radiance/types";
 import type { GenerationJob } from "../types";
+import { filterReferencesForOperation } from "../radiance/capabilities";
 
 const RADIANCE_ACTIVE_JOBS_STORAGE_PREFIX = "vlo.radiance.activeJobs.";
 
@@ -132,40 +138,91 @@ function progressValue(value: unknown, fallback = 0): number {
   return Math.max(0, Math.min(100, percentage));
 }
 
-function outputFromUnknown(value: unknown): RadianceOutput | null {
+function outputFilename(
+  value: Record<string, unknown>,
+  generationId: string,
+  operation: RadianceOperation,
+  index: number,
+): string {
+  const explicit = value.filename ?? value.output_filename ?? value.name;
+  if (typeof explicit === "string" && explicit.trim().length > 0) {
+    return explicit.split(/[\\/]/).pop() || explicit;
+  }
+  if (typeof value.path === "string" && value.path.length > 0) {
+    const basename = value.path.split(/[\\/]/).pop();
+    if (basename) return basename;
+  }
+  const mimeType = value.mime_type ?? value.mimeType;
+  const extension = operation === "video" ||
+    (typeof mimeType === "string" && mimeType.startsWith("video/"))
+    ? ".mp4"
+    : ".png";
+  const base = generationId || "radiance-output";
+  return index > 0 ? `${base}-${index + 1}${extension}` : `${base}${extension}`;
+}
+
+function outputFromUnknown(
+  value: unknown,
+  generationId: string,
+  operation: RadianceOperation,
+  index = 0,
+): RadianceOutput | null {
   if (!isRecord(value)) return null;
-  const filename = value.filename ?? value.output_filename ?? value.name;
-  const url = value.download_url ?? value.url ?? value.downloadUrl;
-  if (typeof filename !== "string" || typeof url !== "string") return null;
-  const output: RadianceOutput = { filename, url };
+  const contentKeys = [
+    "url",
+    "download_url",
+    "downloadUrl",
+    "viewUrl",
+    "view_url",
+    "path",
+    "b64_json",
+    "b64",
+  ];
+  if (!contentKeys.some((key) => typeof value[key] === "string" && value[key].length > 0)) {
+    return null;
+  }
+  const filename = outputFilename(value, generationId, operation, index);
+  const rawUrl = value.download_url ?? value.viewUrl ?? value.view_url ?? value.url ?? value.downloadUrl;
+  const vloUrl = typeof rawUrl === "string" ? resolveVloOutputUrl(rawUrl) : null;
+  const output: RadianceOutput = {
+    filename,
+    url: vloUrl ?? radianceOutputUrl(generationId, filename),
+  };
   const mimeType = value.mime_type ?? value.mimeType;
   if (typeof mimeType === "string") output.mimeType = mimeType;
   return output;
 }
 
-function collectOutputs(value: unknown): RadianceOutput[] {
+function collectOutputs(
+  value: unknown,
+  generationId: string,
+  operation: RadianceOperation,
+): RadianceOutput[] {
   if (!isRecord(value)) return [];
   const outputs: RadianceOutput[] = [];
   for (const key of ["outputs", "output"]) {
     const candidate = value[key];
     if (Array.isArray(candidate)) {
-      outputs.push(...candidate.map(outputFromUnknown).filter((item): item is RadianceOutput => item !== null));
+      outputs.push(...candidate
+        .map((item, index) => outputFromUnknown(item, generationId, operation, index))
+        .filter((item): item is RadianceOutput => item !== null));
     } else {
-      const output = outputFromUnknown(candidate);
+      const output = outputFromUnknown(candidate, generationId, operation);
       if (output) outputs.push(output);
     }
   }
-  const single = outputFromUnknown(value);
-  if (single) outputs.push(single);
+  if (!Array.isArray(value.outputs) && value.output == null) {
+    const single = outputFromUnknown(value, generationId, operation);
+    if (single) outputs.push(single);
+  }
   for (const key of ["data", "job", "manifest", "media_metadata"]) {
     const nested = value[key];
-    if (isRecord(nested)) outputs.push(...collectOutputs(nested));
+    if (isRecord(nested)) outputs.push(...collectOutputs(nested, generationId, operation));
   }
   const seen = new Set<string>();
   return outputs.filter((output) => {
-    const key = `${output.filename}|${output.url}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
+    if (seen.has(output.filename)) return false;
+    seen.add(output.filename);
     return true;
   });
 }
@@ -194,6 +251,7 @@ function jobFromUnknown(
   value: unknown,
   existing: RadianceGenerationJob | undefined,
   fallbackModel: string,
+  fallbackOperation: RadianceOperation = "image",
 ): RadianceGenerationJob | null {
   if (!isRecord(value)) return null;
   const generationId = value.generation_id ?? value.generationId;
@@ -211,9 +269,12 @@ function jobFromUnknown(
     source.updated_at ?? source.updatedAt,
     existing?.updatedAt ?? now,
   );
+  const operation = normalizeOperation(
+    source.operation ?? existing?.operation ?? fallbackOperation,
+  );
   const outputs = [
     ...(existing?.outputs ?? []),
-    ...collectOutputs(source),
+    ...collectOutputs(source, generationId, operation),
   ].filter((output, index, all) =>
     all.findIndex((candidate) =>
       candidate.filename === output.filename && candidate.url === output.url
@@ -225,7 +286,7 @@ function jobFromUnknown(
     status,
     progress: progressValue(source.progress, existing?.progress ?? 0),
     error: typeof source.error === "string" ? source.error : existing?.error ?? null,
-    operation: normalizeOperation(source.operation ?? existing?.operation),
+    operation,
     model:
       typeof source.model === "string" && source.model.length > 0
         ? source.model
@@ -346,6 +407,48 @@ function toGenerationJob(job: RadianceGenerationJob): GenerationJob {
   };
 }
 
+function deliveryEventFromManifest(
+  manifest: GenerationDeliveryManifest,
+): RadianceDeliveryEvent | null {
+  const context = manifest.delivery_context;
+  const contextGenerationId = typeof context?.generation_id === "string"
+    ? context.generation_id
+    : null;
+  // ComfyUI deliveries share the same socket but are not Radiance jobs.
+  if (
+    context?.provider === "comfyui" ||
+    (context?.provider !== "radiance" && !contextGenerationId && manifest.workflow_source_id)
+  ) {
+    return null;
+  }
+  const generationId = contextGenerationId ?? manifest.prompt_id;
+  if (!generationId) return null;
+  const status = manifest.status === "completed_pending_ack"
+    ? "succeeded"
+    : manifest.status === "error"
+      ? "failed"
+      : manifest.status;
+  const jobId = typeof context?.job_id === "string"
+    ? context.job_id
+    : typeof context?.radiance_job_id === "string"
+      ? context.radiance_job_id
+      : null;
+  return {
+    generation_id: generationId,
+    status,
+    event: status,
+    job_id: jobId,
+    progress: manifest.progress,
+    error: manifest.error ?? manifest.last_delivery_error ?? null,
+    project_id: manifest.project_id,
+    data: {
+      ...(context ?? {}),
+      outputs: manifest.outputs,
+      project_id: manifest.project_id,
+    },
+  };
+}
+
 export function useRadianceGeneration(
   options: UseRadianceGenerationOptions = {},
 ): RadianceGenerationController {
@@ -429,7 +532,7 @@ export function useRadianceGeneration(
     }
     const existing = jobsRef.current.find((job) => job.generationId === event.generation_id);
     const nextStatus = normalizeStatus(event.status);
-    const next = jobFromUnknown(event, existing, selectedModelRef.current);
+    const next = jobFromUnknown(event, existing, selectedModelRef.current, operation);
     if (!next) return;
     const retainedStatus = existing && TERMINAL_STATUSES.has(existing.status)
       ? existing.status
@@ -450,7 +553,15 @@ export function useRadianceGeneration(
     if (event.error && (retainedStatus === "failed" || retainedStatus === "interrupted")) {
       setError(event.error);
     }
-  }, [commitJobs, projectId, updateBackendInstance]);
+  }, [commitJobs, operation, projectId, updateBackendInstance]);
+
+  const changeOperation = useCallback((nextOperation: RadianceOperation) => {
+    if (nextOperation === operation) return;
+    setOperation(nextOperation);
+    setReferences((current) =>
+      filterReferencesForOperation(manifest, nextOperation, current),
+    );
+  }, [manifest, operation]);
 
   const selectModel = useCallback((model: string) => {
     selectedModelRef.current = model;
@@ -544,7 +655,10 @@ export function useRadianceGeneration(
       const payload = await getRadianceJobs();
       const instanceId = payload.instance_id ?? payload.instanceId ?? payload.queue?.instance_id ?? null;
       const previousInstance = backendInstanceIdRef.current;
-      if (previousInstance && instanceId && previousInstance !== instanceId) {
+      const instanceChanged = Boolean(
+        previousInstance && instanceId && previousInstance !== instanceId,
+      );
+      if (instanceChanged) {
         markActiveInterrupted("Backend restarted before generation completed");
       }
       const normalizedJobs = (payload.jobs ?? []).flatMap((rawJob) => {
@@ -555,18 +669,32 @@ export function useRadianceGeneration(
         return job ? [job] : [];
       });
       const normalizedById = new Map(normalizedJobs.map((job) => [job.generationId, job]));
+      // The jobs endpoint supplies queue status, not durable frontend recovery.
+      // Only jobs already owned by this frontend are updated or interrupted.
       const reconciled = jobsRef.current.map((job) => {
-        if (!isActiveStatus(job.status) || normalizedById.has(job.generationId)) return job;
-        return { ...job, status: "interrupted" as const, error: "Backend tracking was lost", updatedAt: Date.now() };
+        const normalized = normalizedById.get(job.generationId);
+        if (normalized) {
+          return TERMINAL_STATUSES.has(job.status) ? job : normalized;
+        }
+        if (!isActiveStatus(job.status)) return job;
+        return {
+          ...job,
+          status: "interrupted" as const,
+          error: instanceChanged
+            ? "Backend restarted before generation completed"
+            : "Backend tracking was lost",
+          updatedAt: Date.now(),
+        };
       });
+      const queueJobs = [...reconciled];
       for (const job of normalizedJobs) {
-        const index = reconciled.findIndex((candidate) => candidate.generationId === job.generationId);
-        if (index < 0) reconciled.push(job);
-        else reconciled[index] = job;
+        if (!queueJobs.some((candidate) => candidate.generationId === job.generationId)) {
+          queueJobs.push(job);
+        }
       }
       commitJobs(() => reconciled);
       if (instanceId) updateBackendInstance(instanceId);
-      setQueue(normalizeQueue(payload.queue, reconciled, instanceId, projectId));
+      setQueue(normalizeQueue(payload.queue, queueJobs, instanceId, projectId));
       setError(null);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -606,13 +734,27 @@ export function useRadianceGeneration(
         applyEvent(message.data);
         return;
       }
+      if (message.type === "delivery_update") {
+        const event = deliveryEventFromManifest(message.data.delivery);
+        if (event) applyEvent(event);
+        return;
+      }
       if (message.type === "snapshot") {
         const instanceId = message.data.instance_id ?? null;
         if (instanceId && instanceId !== backendInstanceIdRef.current) {
           updateBackendInstance(instanceId);
           markActiveInterrupted("Backend restarted before generation completed");
         }
-        for (const event of message.data.provider_events ?? []) applyEvent(event);
+        const knownGenerationIds = new Set(
+          jobsRef.current.map((job) => job.generationId),
+        );
+        for (const event of message.data.provider_events ?? []) {
+          if (knownGenerationIds.has(event.generation_id)) applyEvent(event);
+        }
+        for (const delivery of message.data.deliveries ?? []) {
+          const event = deliveryEventFromManifest(delivery);
+          if (event && knownGenerationIds.has(event.generation_id)) applyEvent(event);
+        }
       }
     });
     return () => {
@@ -677,10 +819,15 @@ export function useRadianceGeneration(
     setIsGenerating(true);
     setError(null);
     try {
+      const submittedReferences = filterReferencesForOperation(
+        currentManifest,
+        operation,
+        references,
+      );
       // Browser-only assets are uploaded under their VLO IDs. Disk-backed
       // assets remain ID-only requests so the backend performs resolution and
       // media-kind validation using its project stores.
-      for (const reference of references) {
+      for (const reference of submittedReferences) {
         const asset = assets.find((candidate) => candidate.id === reference.assetId);
         if (!asset) continue;
         if (asset.file) {
@@ -692,12 +839,9 @@ export function useRadianceGeneration(
         }
       }
       const mapParameters = (values: Record<string, unknown>): Record<string, unknown> => {
-        const mapped: Record<string, unknown> = {};
-        for (const [name, value] of Object.entries(values)) {
-          const definition = currentManifest.parameters.find((parameter) => parameter.name === name);
-          mapped[definition?.api_field ?? name] = value;
-        }
-        return mapped;
+        // The backend validates capability names and performs api_field
+        // mapping itself; forwarding aliases here would reject valid requests.
+        return { ...values };
       };
       const generationId = globalThis.crypto.randomUUID();
       const response = await generateRadiance({
@@ -705,7 +849,7 @@ export function useRadianceGeneration(
         prompt,
         operation,
         parameters: mapParameters(parameters),
-        references,
+        references: submittedReferences,
         projectId,
         generationId,
         clientSubmissionId: globalThis.crypto.randomUUID(),
@@ -782,7 +926,7 @@ export function useRadianceGeneration(
     isGenerating,
     error,
     selectModel,
-    setOperation,
+    setOperation: changeOperation,
     setPrompt,
     setParameter,
     clearParameter,

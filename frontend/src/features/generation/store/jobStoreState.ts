@@ -21,7 +21,7 @@ export function buildJobStoreState(
 
       const output = job.outputs[outputIndex];
       const file = job.provider === "radiance"
-        ? await fetchRadianceOutputAsFile(output)
+        ? await fetchRadianceOutputAsFile(output, job.generationId ?? job.id ?? jobId)
         : await comfyApi.fetchOutputAsFile(
             output.filename,
             output.subfolder,

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import {
   Box,
   Button,
@@ -16,6 +16,13 @@ import {
 import { styled } from "@mui/material/styles";
 import { useAssetStore } from "../../userAssets";
 import { useRadianceGeneration } from "../hooks/useRadianceGeneration";
+import {
+  availableMediaKinds,
+  availableOperations,
+  isCoreParameter,
+  isMediaParameter,
+  referenceMediaFields,
+} from "../radiance/capabilities";
 import type {
   RadianceCapabilityManifest,
   RadianceGenerationController,
@@ -47,12 +54,18 @@ const TERMINAL_JOB_STATUSES = new Set<string>([
   "interrupted",
 ]);
 
+const OPERATION_LABELS: Record<RadianceOperation, string> = {
+  image: "Image generation",
+  edit: "Image editing",
+  video: "Video generation",
+};
+
 function parameterLabel(name: string): string {
   const label = name.replaceAll("_", " ");
   return label.length > 0 ? `${label[0].toUpperCase()}${label.slice(1)}` : label;
 }
 
-function hasOwn(record: Record<string, unknown>, key: string): boolean {
+function hasOwn(record: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(record, key);
 }
 
@@ -65,17 +78,42 @@ function parameterValue(
   return undefined;
 }
 
+interface DependencyContext {
+  manifest: RadianceCapabilityManifest;
+  parameters: Record<string, unknown>;
+  prompt: string;
+  mediaFields: readonly string[];
+}
+
+function dependencySupplied(
+  dependency: RadianceParameterDefinition,
+  context: DependencyContext,
+): boolean {
+  // The dedicated prompt is always a core request field, including an empty
+  // string, just as it is in the backend request builder.
+  if (
+    (dependency.name === "prompt" || dependency.api_field === "prompt") &&
+    typeof context.prompt === "string"
+  ) {
+    return true;
+  }
+  if (hasOwn(context.parameters, dependency.name)) return true;
+  // An explicit default is also sufficient for backend dependency validation.
+  if (hasOwn(dependency, "default")) return true;
+  const apiField = dependency.api_field ?? dependency.name;
+  return context.mediaFields.some((field) =>
+    field === apiField ||
+    (field.startsWith(`${apiField}_`) && /^\d+$/.test(field.slice(apiField.length + 1))),
+  );
+}
+
 function dependenciesSatisfied(
   definition: RadianceParameterDefinition,
-  manifest: RadianceCapabilityManifest,
-  parameters: Record<string, unknown>,
+  context: DependencyContext,
 ): boolean {
   return (definition.depends_on ?? []).every((dependencyName) => {
-    const dependency = manifest.parameters.find((item) => item.name === dependencyName);
-    if (!dependency) return false;
-    const value = parameterValue(dependency, parameters);
-    if (value === undefined || value === null || value === false || value === "") return false;
-    return !Array.isArray(value) || value.length > 0;
+    const dependency = context.manifest.parameters.find((item) => item.name === dependencyName);
+    return dependency ? dependencySupplied(dependency, context) : false;
   });
 }
 
@@ -212,16 +250,14 @@ function CapabilityParameterControl({
 function ReferenceFields({
   controller,
   operation,
+  manifest,
 }: {
   controller: RadianceGenerationController;
   operation: RadianceOperation;
+  manifest: RadianceCapabilityManifest;
 }) {
   const assets = useAssetStore((state) => state.assets);
-  const kinds = operation === "video"
-    ? (["reference", "keyframe", "song_guide", "edit_image"] as const)
-    : operation === "edit"
-      ? (["edit_image", "mask"] as const)
-      : (["reference"] as const);
+  const kinds = availableMediaKinds(manifest, operation);
   const labels = {
     reference: "Reference images",
     keyframe: "Keyframes",
@@ -302,6 +338,17 @@ function RadianceGenerationPanelView({
     (typeof modelLoadStatus !== "string" || modelLoadStatus === "loaded")
     ? modelManifest
     : null;
+  const assets = useAssetStore((state) => state.assets);
+  const operations = useMemo(() => availableOperations(activeManifest), [activeManifest]);
+  const mediaFields = referenceMediaFields(controller.references, controller.operation, assets);
+  const changeOperation = controller.setOperation;
+  const currentOperation = controller.operation;
+
+  useEffect(() => {
+    if (operations.length === 0 || operations.includes(currentOperation)) return;
+    // Keep the submitted operation valid when a new manifest removes it.
+    changeOperation(operations[0]);
+  }, [changeOperation, currentOperation, operations]);
 
   useEffect(() => {
     // A model change must not leave the previous model's advanced section open.
@@ -310,12 +357,24 @@ function RadianceGenerationPanelView({
   }, [controller.selectedModel]);
 
   const visibleParameters = activeManifest?.parameters.filter(
-    (definition) => dependenciesSatisfied(definition, activeManifest, controller.parameters),
+    (definition) =>
+      !isCoreParameter(definition) &&
+      !isMediaParameter(definition) &&
+      dependenciesSatisfied(definition, {
+        manifest: activeManifest,
+        parameters: controller.parameters,
+        prompt: controller.prompt,
+        mediaFields,
+      }),
   ) ?? [];
   const basicParameters = visibleParameters.filter((definition) => !definition.advanced);
   const advancedParameters = visibleParameters.filter((definition) => definition.advanced);
   const canGenerate = Boolean(
-    activeManifest && controller.selectedModel && !controller.isGenerating && !controller.isRefreshing,
+    activeManifest &&
+      operations.includes(controller.operation) &&
+      controller.selectedModel &&
+      !controller.isGenerating &&
+      !controller.isRefreshing,
   );
 
   return (
@@ -350,9 +409,11 @@ function RadianceGenerationPanelView({
           value={controller.operation}
           onChange={(event) => controller.setOperation(event.target.value as RadianceOperation)}
         >
-          <MenuItem value="image">Image generation</MenuItem>
-          <MenuItem value="edit">Image editing</MenuItem>
-          <MenuItem value="video">Video generation</MenuItem>
+          {operations.map((operation) => (
+            <MenuItem key={operation} value={operation}>
+              {OPERATION_LABELS[operation]}
+            </MenuItem>
+          ))}
         </Select>
       </FormControl>
       {controller.isLoading && !activeManifest ? (
@@ -426,7 +487,11 @@ function RadianceGenerationPanelView({
               ))}
             </Box>
           ) : null}
-          <ReferenceFields controller={controller} operation={controller.operation} />
+          <ReferenceFields
+            controller={controller}
+            operation={controller.operation}
+            manifest={activeManifest}
+          />
         </>
       )}
       <Button
