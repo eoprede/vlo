@@ -176,6 +176,7 @@ Live acceptance requirements:
 - [ ] Add separately gated video tests for progress, completion, and download, including asynchronous preload/poll, cancellation wait, and long-running async behavior.
 - [ ] With `RADIANCE_URL` unset, run `backend/.venv/bin/python -m pytest backend/tests/test_radiance_live.py backend/tests/test_radiance_live_video.py -q`; expected: SKIP.
 - [ ] Run against deployed Radiance with `RADIANCE_URL=http://192.168.1.110:8000/` and `RADIANCE_LIVE_VIDEO=1` for video tests; expected: PASS before final acceptance, or report the exact model/server blocker.
+- [ ] Pre-plan all live tests and run them in the foreground sequentially; do not use background or parallel tests. Analyze results and redispatch failed tests only after diagnosis.
 - [ ] Commit the opt-in live integration suite.
 
 ### Task 8: ComfyUI removal and final verification
