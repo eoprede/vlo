@@ -672,4 +672,31 @@ describe("useRadianceGeneration", () => {
 
     expect(result.current.jobs).toEqual([]);
   });
+
+  it("collects operation-less completed image events while the UI operation is video", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    act(() => result.current.setOperation("video"));
+
+    act(() =>
+      socket.emit({
+        type: "radiance_event",
+        data: {
+          generation_id: "generation-image-event",
+          status: "completed",
+          event: "image_generation.completed",
+          data: { url: "http://192.168.1.110:8000/v1/images/final.png" },
+        },
+      }),
+    );
+
+    await waitFor(() => {
+      const job = result.current.jobs.find((candidate) => candidate.generationId === "generation-image-event");
+      expect(job?.outputs).toHaveLength(1);
+    });
+    expect(
+      result.current.jobs.find((candidate) => candidate.generationId === "generation-image-event")
+        ?.outputs[0]?.url,
+    ).toMatch(/\.png$/);
+  });
 });

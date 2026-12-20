@@ -76,6 +76,8 @@ function hasRequiredParameter(
   return manifest.parameters.some(
     (parameter) =>
       parameter.required === true &&
+      // The backend exempts defaulted required parameters from its unset check.
+      !Object.prototype.hasOwnProperty.call(parameter, "default") &&
       [...parameterNames(parameter)].some((name) => names.has(name)),
   );
 }

@@ -124,6 +124,24 @@ function normalizeOperation(value: unknown): RadianceOperation {
   return value === "edit" || value === "video" ? value : "image";
 }
 
+function operationFromEvent(
+  value: Record<string, unknown>,
+  fallback: RadianceOperation,
+): RadianceOperation {
+  const eventName = [value.event, value.type]
+    .filter((item): item is string => typeof item === "string")
+    .join(" ")
+    .toLowerCase();
+  if (eventName.includes("video")) return "video";
+  if (eventName.includes("image")) {
+    return eventName.includes("edit") ? "edit" : "image";
+  }
+  if (typeof value.b64_json === "string" || typeof value.b64 === "string") {
+    return "image";
+  }
+  return fallback;
+}
+
 function timestamp(value: unknown, fallback: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   // Backend timestamps are seconds; frontend job timestamps are milliseconds.
@@ -296,12 +314,14 @@ function jobFromUnknown(
     source.updated_at ?? source.updatedAt,
     existing?.updatedAt ?? now,
   );
+  const hasExplicitOperation =
+    typeof source.operation === "string" || existing?.operation !== undefined;
   const operation = normalizeOperation(
-    source.operation ?? existing?.operation ?? fallbackOperation,
+    source.operation ?? existing?.operation ?? operationFromEvent(source, fallbackOperation),
   );
   const shouldCollectOutputs = status !== "partial" && (
     status === "succeeded" ||
-    (operation !== "video" && status === "completed") ||
+    (status === "completed" && (!hasExplicitOperation || operation !== "video")) ||
     hasFinalizedOutputMetadata(source)
   );
   const outputs = [

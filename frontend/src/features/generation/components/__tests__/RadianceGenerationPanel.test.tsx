@@ -326,6 +326,22 @@ describe("RadianceGenerationPanel", () => {
     expect(screen.queryByLabelText("First frame")).not.toBeInTheDocument();
   });
 
+  it("keeps operations with defaulted required parameters", () => {
+    const defaultedManifest = capabilityManifest([
+      parameter("prompt", "string"),
+      parameter("first_frame", "string", { required: true, default: "first.png" }),
+      parameter("guide", "string", { depends_on: ["first_frame"] }),
+    ]);
+    render(
+      <RadianceGenerationPanel
+        controller={makeController({ manifest: defaultedManifest, operation: "image" })}
+      />,
+    );
+
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "Operation" }));
+    expect(screen.getByRole("option", { name: "Image generation" })).toBeInTheDocument();
+  });
+
   it("derives operation and media availability from the manifest", () => {
     const availableManifest = capabilityManifest(
       [parameter("prompt", "string")],
