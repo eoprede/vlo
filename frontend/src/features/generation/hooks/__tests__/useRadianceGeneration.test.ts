@@ -596,6 +596,41 @@ describe("useRadianceGeneration", () => {
     });
   });
 
+  it("imports completed jobs", async () => {
+    const socket = makeSocket();
+    renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    const radianceManifest = {
+      generation_id: "generation-completed",
+      provider: "radiance",
+      model: "model-a",
+    };
+
+    act(() =>
+      socket.emit({
+        type: "radiance_event",
+        data: {
+          generation_id: "generation-completed",
+          status: "completed",
+          data: {
+            manifest: radianceManifest,
+            outputs: [
+              {
+                filename: "completed.png",
+                download_url: "/radiance/outputs/generation-completed/completed.png",
+                mime_type: "image/png",
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+    await waitFor(() => expect(mocks.addLocalAsset).toHaveBeenCalled());
+    expect(mocks.addLocalAsset.mock.calls[0]?.[1]).toMatchObject({
+      radianceManifest: { output_filename: "completed.png" },
+    });
+  });
+
   it("imports finalized outputs from interrupted deliveries and retries failures", async () => {
     const socket = makeSocket();
     renderHook(() => useRadianceGeneration(hookOptions(socket)));
@@ -646,6 +681,58 @@ describe("useRadianceGeneration", () => {
     act(() => socket.emit(event));
     await waitFor(() => expect(mocks.addLocalAsset).toHaveBeenCalledTimes(2));
     expect(mocks.addLocalAsset).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a failed download after a jobs update", async () => {
+    const socket = makeSocket();
+    renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    let rejectDownload: ((reason?: unknown) => void) | undefined;
+    mocks.fetchOutput.mockReset();
+    mocks.fetchOutput
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectDownload = reject;
+          }),
+      )
+      .mockImplementation(async (output: { filename: string; mime_type?: string }) =>
+        new File(["output"], output.filename, { type: output.mime_type ?? "image/png" }),
+      );
+    const event = {
+      type: "radiance_event",
+      data: {
+        generation_id: "generation-retry",
+        status: "interrupted",
+        data: {
+          manifest: {
+            generation_id: "generation-retry",
+            provider: "radiance",
+            model: "model-a",
+          },
+          outputs: [
+            {
+              filename: "retry.png",
+              download_url: "/radiance/outputs/generation-retry/retry.png",
+              mime_type: "image/png",
+            },
+          ],
+        },
+      },
+    };
+
+    act(() => socket.emit(event));
+    act(() =>
+      socket.emit({
+        type: "radiance_event",
+        data: { generation_id: "generation-other", status: "running", data: {} },
+      }),
+    );
+    rejectDownload?.(new Error("download failed"));
+
+    await waitFor(() => expect(mocks.addLocalAsset).toHaveBeenCalled());
+    expect(mocks.addLocalAsset.mock.calls[0]?.[1]).toMatchObject({
+      radianceManifest: { output_filename: "retry.png" },
+    });
   });
 
   it("consumes normalized VLO delivery updates", async () => {

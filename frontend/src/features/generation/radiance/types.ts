@@ -59,6 +59,7 @@ export interface RadianceReferenceInput {
   assetId: string;
   mediaKind: RadianceMediaKind;
   position?: "first" | "last";
+  options?: Readonly<Record<string, boolean>>;
 }
 
 /** The normalized event shape shared by VLO's HTTP and WebSocket delivery seams. */

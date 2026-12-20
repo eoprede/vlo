@@ -31,6 +31,7 @@ class RadianceAssetReference:
     asset_id: str
     kind: str = "reference"
     position: str | None = None
+    options: Mapping[str, bool] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.asset_id, str) or not self.asset_id.strip():
@@ -40,6 +41,12 @@ class RadianceAssetReference:
         if self.position is not None:
             if self.kind != "keyframe" or self.position not in {"first", "last"}:
                 raise ValueError("only first/last keyframes may have a position")
+        if not isinstance(self.options, Mapping):
+            raise TypeError("reference options must be a mapping")
+        for key, value in self.options.items():
+            if not isinstance(key, str) or not key or not isinstance(value, bool):
+                raise ValueError("reference option names and values must be strings and booleans")
+        object.__setattr__(self, "options", MappingProxyType(dict(self.options)))
 
     @property
     def media_kind(self) -> str:
@@ -56,11 +63,12 @@ class ResolvedRadianceMedia:
     media_type: str
     filename: str | None = None
     position: str | None = None
+    options: Mapping[str, bool] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         # Reuse the reference contract so an unresolved ID cannot acquire a
         # different kind while being resolved.
-        RadianceAssetReference(self.asset_id, self.kind, self.position)
+        RadianceAssetReference(self.asset_id, self.kind, self.position, self.options)
         if not isinstance(self.path, Path):
             object.__setattr__(self, "path", Path(self.path))
         if not isinstance(self.media_type, str) or not self.media_type.strip():
@@ -72,7 +80,7 @@ class ResolvedRadianceMedia:
 
     @property
     def reference(self) -> RadianceAssetReference:
-        return RadianceAssetReference(self.asset_id, self.kind, self.position)
+        return RadianceAssetReference(self.asset_id, self.kind, self.position, self.options)
 
 
 @dataclass(frozen=True)

@@ -17,6 +17,7 @@ import type {
   RawWorkflowWidgetInput,
   WorkflowInput,
   WorkflowInputItemOption,
+  WorkflowInputPresentation,
 } from "../types";
 import type { AssetDropSlotDisabledActions } from "../../panelUI";
 import { buildRepeatableInputSlotId } from "../utils/workflowInputs";
@@ -169,6 +170,16 @@ function stageableAsset(
 function workflowInputFromSnapshot(
   snapshot: GenerationInputSnapshot,
 ): WorkflowInput {
+  const presentation: WorkflowInputPresentation = {
+    ...snapshot.presentation,
+  };
+  if (snapshot.repeatable) {
+    presentation.repeatable = {
+      max: snapshot.repeatable.max,
+      itemOptions: [...snapshot.repeatable.optionIds] as WorkflowInputItemOption[],
+    };
+  }
+
   return {
     id: snapshot.id,
     nodeId: snapshot.nodeId,
@@ -179,17 +190,7 @@ function workflowInputFromSnapshot(
     description: snapshot.description,
     currentValue: snapshot.value ?? null,
     origin: "inferred",
-    ...(snapshot.presentation ? { presentation: snapshot.presentation } : {}),
-    ...(snapshot.repeatable
-      ? {
-          presentation: {
-            repeatable: {
-              max: snapshot.repeatable.max,
-              itemOptions: [...snapshot.repeatable.optionIds] as WorkflowInputItemOption[],
-            },
-          },
-        }
-      : {}),
+    ...(Object.keys(presentation).length > 0 ? { presentation } : {}),
   };
 }
 

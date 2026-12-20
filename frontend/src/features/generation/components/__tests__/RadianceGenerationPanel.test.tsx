@@ -94,7 +94,7 @@ function makeController(
 }
 
 function StagedDraft() {
-  const draft = useGenerationInputsDraft(["141:image"]);
+  const draft = useGenerationInputsDraft(["141:reference"]);
   return <GenerationInputsDraftFields controller={draft} />;
 }
 
@@ -425,7 +425,7 @@ describe("RadianceGenerationPanel", () => {
       );
       expect(
         generationSessionService.getSnapshot()?.inputs.some(
-          (input) => input.id === "141:image",
+          (input) => input.id === "141:reference",
         ),
       ).toBe(true);
     } finally {
@@ -441,19 +441,29 @@ describe("RadianceGenerationPanel", () => {
       contributionId: "host-section",
       render: renderHost,
     });
+    const uiScope = {
+      extension: { id: "example.ui", version: "1.0.0" },
+      signal: new AbortController().signal,
+      own: <T,>(resource: T) => resource,
+      report: vi.fn(),
+    };
     const uiRegistration = extensionUiSlotRegistry
-      .bind({
-        extension: { id: "example.ui", version: "1.0.0" },
-        signal: new AbortController().signal,
-        own: <T,>(resource: T) => resource,
-        report: vi.fn(),
-      })
+      .bind(uiScope)
       .registerComponent({
         id: "ui-only",
         apiVersion: 1,
         slot: "generation.section.prompts.after",
         kind: "trusted-react",
         component: () => <div>UI only</div>,
+      });
+    const unrelatedRegistration = extensionUiSlotRegistry
+      .bind(uiScope)
+      .registerComponent({
+        id: "timeline-only",
+        apiVersion: 1,
+        slot: "timeline.toolbar",
+        kind: "trusted-react",
+        component: () => <div>Timeline only</div>,
       });
     useGenerationStore.getState().setActiveWorkflowRules(
       createDefaultWorkflowRules({
@@ -474,7 +484,9 @@ describe("RadianceGenerationPanel", () => {
     try {
       render(<RadianceGenerationPanel controller={makeController()} />);
       expect(screen.getAllByText("UI only")).toHaveLength(1);
+      expect(screen.queryByText("Timeline only")).not.toBeInTheDocument();
       expect(screen.getByText("Selected title")).toBeInTheDocument();
+      expect(renderHost).toHaveBeenCalledTimes(1);
       expect(renderHost).toHaveBeenCalledWith(
         expect.objectContaining({
           sectionId: "prompts",
@@ -483,6 +495,36 @@ describe("RadianceGenerationPanel", () => {
       );
     } finally {
       providerRegistration.dispose();
+      uiRegistration.dispose();
+      unrelatedRegistration.dispose();
+      useGenerationStore.getState().setActiveWorkflowRules(null);
+    }
+  });
+
+  it("keeps UI-only anchors for non-renderable sections", () => {
+    const uiRegistration = extensionUiSlotRegistry
+      .bind({
+        extension: { id: "example.ui", version: "1.0.0" },
+        signal: new AbortController().signal,
+        own: <T,>(resource: T) => resource,
+        report: vi.fn(),
+      })
+      .registerComponent({
+        id: "ui-only-anchor",
+        apiVersion: 1,
+        slot: "generation.section.prompts.after",
+        kind: "trusted-react",
+        component: () => <div>UI only</div>,
+      });
+    useGenerationStore.getState().setActiveWorkflowRules(
+      createDefaultWorkflowRules({
+        sections: [{ id: "prompts", title: "Empty section" }],
+      }),
+    );
+    try {
+      render(<RadianceGenerationPanel controller={makeController()} />);
+      expect(screen.getAllByText("UI only")).toHaveLength(1);
+    } finally {
       uiRegistration.dispose();
       useGenerationStore.getState().setActiveWorkflowRules(null);
     }

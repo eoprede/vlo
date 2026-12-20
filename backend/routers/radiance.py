@@ -31,6 +31,7 @@ class RadianceReferenceInput(BaseModel):
     asset_id: str = Field(alias="assetId")
     kind: str = Field(default="reference", alias="mediaKind")
     position: str | None = None
+    options: dict[str, bool] = Field(default_factory=dict)
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -205,7 +206,7 @@ async def generate_radiance(request: RadianceGenerateInput, stream: bool = False
     try:
         references = tuple(
             RadianceAssetReference(
-                reference.asset_id, reference.kind, reference.position
+                reference.asset_id, reference.kind, reference.position, reference.options
             )
             for reference in request.references
         )

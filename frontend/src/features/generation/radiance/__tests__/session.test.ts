@@ -1,0 +1,171 @@
+import { waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Asset } from "../../../../types/Asset";
+import type { RadianceGenerationController } from "../types";
+import {
+  commitRadianceSession,
+  createRadianceSessionPublication,
+} from "../session";
+
+const mocks = vi.hoisted(() => ({
+  addLocalAsset: vi.fn(),
+}));
+
+vi.mock("../../../userAssets", () => ({
+  addLocalAsset: mocks.addLocalAsset,
+}));
+
+function makeController(
+  overrides: Record<string, unknown> = {},
+): RadianceGenerationController {
+  const controller = {
+    selectedModel: "model-a",
+    backendInstanceId: "instance-1",
+    operation: "image",
+    parameters: {},
+    references: [],
+    manifest: {
+      model: "model-a",
+      schema_version: 1,
+      capabilities: {},
+      parameters: [],
+    },
+    isLoading: false,
+    isRefreshing: false,
+    error: null,
+    isGenerating: false,
+    queue: { activeCount: 0, pendingCount: 0 },
+    setPrompt: vi.fn(),
+    setParameter: vi.fn(),
+    setReferences: vi.fn((next: typeof controller.references) => {
+      controller.references = next;
+    }),
+    ...overrides,
+  } as unknown as RadianceGenerationController;
+  return controller;
+}
+
+function makeAsset(id: string, type: Asset["type"] = "image"): Asset {
+  return {
+    id,
+    hash: `hash-${id}`,
+    name: id,
+    type,
+    src: `blob:${id}`,
+    createdAt: 0,
+  };
+}
+
+beforeEach(() => {
+  mocks.addLocalAsset.mockReset();
+});
+
+describe("Radiance session contract", () => {
+  it("retains an explicit null parameter value", () => {
+    const controller = makeController({
+      manifest: {
+        model: "model-a",
+        schema_version: 1,
+        capabilities: {},
+        parameters: [
+          {
+            name: "nullable",
+            data_type: "string",
+            required: false,
+            advanced: false,
+            depends_on: [],
+            nullable: true,
+            default: "default-value",
+          },
+        ],
+      },
+      parameters: { nullable: null },
+    });
+
+    const publication = createRadianceSessionPublication(controller, []);
+    expect(
+      publication.editableWidgets.find(
+        (widget) => widget.target.widget === "nullable",
+      )?.value,
+    ).toBeNull();
+  });
+
+  it("preserves distinct reference media kinds", () => {
+    const controller = makeController({
+      references: [
+        { assetId: "a", mediaKind: "keyframe" },
+        { assetId: "b", mediaKind: "edit_image" },
+        { assetId: "c", mediaKind: "mask" },
+      ],
+    });
+    const publication = createRadianceSessionPublication(controller, [
+      makeAsset("a"),
+      makeAsset("b"),
+      makeAsset("c"),
+    ]);
+
+    expect(
+      publication.inputs
+        .filter((input) => input.id !== "prompt")
+        .map((input) => input.param),
+    ).toEqual(["keyframe", "edit_image", "mask"]);
+  });
+
+  it("imports attach-capture media into references", async () => {
+    mocks.addLocalAsset.mockResolvedValue({ id: "captured-asset" });
+    const controller = makeController();
+    const capture = {
+      kind: "frame",
+      file: new File(["frame"], "frame.png", { type: "image/png" }),
+      timelineSelection: {},
+    } as never;
+
+    commitRadianceSession(
+      controller,
+      {
+        textInputs: new Map(),
+        widgets: [],
+        media: [
+          {
+            kind: "attach-capture",
+            inputId: "141:image",
+            slotId: "141:image:0",
+            capture,
+          },
+        ],
+      } as never,
+      [],
+    );
+
+    await waitFor(() => expect(controller.setReferences).toHaveBeenCalled());
+    expect(controller.references).toEqual([
+      { assetId: "captured-asset", mediaKind: "reference" },
+    ]);
+  });
+
+  it("applies set-option to a reference", () => {
+    const controller = makeController({
+      references: [{ assetId: "a", mediaKind: "keyframe" }],
+    });
+
+    commitRadianceSession(
+      controller,
+      {
+        textInputs: new Map(),
+        widgets: [],
+        media: [
+          {
+            kind: "set-option",
+            inputId: "a:keyframe:0",
+            slotId: "a:keyframe:0",
+            optionId: "audio",
+            value: true,
+          },
+        ],
+      } as never,
+      [makeAsset("a")],
+    );
+
+    expect(controller.references[0]?.options).toEqual({ audio: true });
+  });
+});

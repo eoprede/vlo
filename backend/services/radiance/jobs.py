@@ -1217,7 +1217,12 @@ class GenerationQueue:
                 parameters=manifest.submitted_parameters,
             )
         references = tuple(
-            RadianceAssetReference(str(item.get("asset_id")), str(item.get("kind", "reference")), item.get("position"))
+            RadianceAssetReference(
+                str(item.get("asset_id")),
+                str(item.get("kind", "reference")),
+                item.get("position"),
+                item.get("options") or {},
+            )
             for item in payload.get("references", [])
             if isinstance(item, Mapping) and item.get("asset_id") is not None
         )

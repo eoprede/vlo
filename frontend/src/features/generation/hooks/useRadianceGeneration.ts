@@ -57,6 +57,7 @@ const STATUS_VALUES = new Set<RadianceGenerationStatus>([
   "interrupted",
 ]);
 const TERMINAL_STATUSES = new Set<RadianceGenerationStatus>([
+  "completed",
   "succeeded",
   "failed",
   "cancelled",
@@ -510,6 +511,8 @@ export function useRadianceGeneration(
   const jobsRef = useRef(jobs);
   const importedOutputsRef = useRef(new Set<string>());
   const pendingOutputsRef = useRef(new Set<string>());
+  const retryCountsRef = useRef(new Map<string, number>());
+  const mountedRef = useRef(true);
   const [backendInstanceId, setBackendInstanceId] = useState<string | null>(() =>
     readStorage(RADIANCE_BACKEND_INSTANCE_STORAGE_KEY),
   );
@@ -594,34 +597,45 @@ export function useRadianceGeneration(
     }
   }, [commitJobs, operation, projectId, updateBackendInstance]);
 
+  useEffect(() => () => {
+    mountedRef.current = false;
+  }, []);
+
+  const scheduleImport = useCallback(
+    (job: RadianceGenerationJob, output: RadianceOutput) => {
+      const importKey = `${projectId ?? ""}:${radianceOutputImportKey(job, output)}`;
+      if (
+        importedOutputsRef.current.has(importKey) ||
+        pendingOutputsRef.current.has(importKey)
+      ) {
+        return;
+      }
+      pendingOutputsRef.current.add(importKey);
+      void importRadianceOutput(job, output)
+        .then(() => {
+          importedOutputsRef.current.add(importKey);
+          pendingOutputsRef.current.delete(importKey);
+          retryCountsRef.current.delete(importKey);
+        })
+        .catch((cause: unknown) => {
+          pendingOutputsRef.current.delete(importKey);
+          if (!mountedRef.current) return;
+          setError(errorMessage(cause));
+          const retries = retryCountsRef.current.get(importKey) ?? 0;
+          if (retries >= 1) return;
+          retryCountsRef.current.set(importKey, retries + 1);
+          setTimeout(() => scheduleImport(job, output), 0);
+        });
+    },
+    [projectId],
+  );
+
   useEffect(() => {
-    let active = true;
     for (const job of jobs) {
       if (!TERMINAL_STATUSES.has(job.status)) continue;
-      for (const output of job.outputs) {
-        const importKey = `${projectId ?? ""}:${radianceOutputImportKey(job, output)}`;
-        if (
-          importedOutputsRef.current.has(importKey) ||
-          pendingOutputsRef.current.has(importKey)
-        ) {
-          continue;
-        }
-        pendingOutputsRef.current.add(importKey);
-        void importRadianceOutput(job, output)
-          .then(() => {
-            importedOutputsRef.current.add(importKey);
-            pendingOutputsRef.current.delete(importKey);
-          })
-          .catch((cause: unknown) => {
-            pendingOutputsRef.current.delete(importKey);
-            if (active) setError(errorMessage(cause));
-          });
-      }
+      for (const output of job.outputs) scheduleImport(job, output);
     }
-    return () => {
-      active = false;
-    };
-  }, [jobs, projectId]);
+  }, [jobs, scheduleImport]);
 
   const changeOperation = useCallback((nextOperation: RadianceOperation) => {
     if (nextOperation === operation) return;

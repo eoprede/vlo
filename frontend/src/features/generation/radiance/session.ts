@@ -12,6 +12,7 @@ import type { WorkflowSection } from "../services/workflowRules";
 import type { WidgetValueType } from "../types";
 import { isCoreParameter, isMediaParameter } from "./capabilities";
 import type { RadianceGenerationController, RadianceReferenceInput } from "./types";
+import { addLocalAsset } from "../../userAssets";
 
 function sessionJsonValue(value: unknown): GenerationSessionJsonValue {
   try {
@@ -73,10 +74,10 @@ function createReferenceInputs(
     if (!asset) return [];
     const mediaType = assetMediaType(asset);
     const id = index === 0
-      ? `${asset.id}:${mediaType}`
-      : `${asset.id}:${mediaType}:${index}`;
+      ? `${asset.id}:${reference.mediaKind}`
+      : `${asset.id}:${reference.mediaKind}:${index}`;
     const item: GenerationMediaItemSnapshot = {
-      slotId: `${asset.id}:${mediaType}:${index}`,
+      slotId: `${asset.id}:${reference.mediaKind}:${index}`,
       itemId: `media-${asset.id}-${index}`,
       ordinal: index,
       source: "asset",
@@ -92,7 +93,7 @@ function createReferenceInputs(
       {
         id,
         nodeId: asset.id,
-        param: mediaType,
+        param: reference.mediaKind,
         label: asset.name,
         inputType: mediaType,
         media: [item],
@@ -114,7 +115,9 @@ function createEditableWidgets(
       target: { nodeId: parameter.name, widget: parameter.name },
       valueType: widgetValueType(parameter.data_type),
       value: sessionJsonValue(
-        controller.parameters[parameter.name] ?? parameter.default ?? null,
+        Object.prototype.hasOwnProperty.call(controller.parameters, parameter.name)
+          ? controller.parameters[parameter.name]
+          : parameter.default ?? null,
       ),
       options: primitiveChoices(parameter.choices),
       min: parameter.minimum ?? null,
@@ -162,14 +165,24 @@ export function createRadianceSessionPublication(
 function referenceSlotId(
   reference: RadianceReferenceInput,
   index: number,
-  assets: readonly Asset[],
 ): string {
-  const asset = assets.find((candidate) => candidate.id === reference.assetId);
-  return `${reference.assetId}:${assetMediaType(asset)}:${index}`;
+  return `${reference.assetId}:${reference.mediaKind}:${index}`;
 }
 
 function referenceMediaKind(asset: Asset | undefined): RadianceReferenceInput["mediaKind"] {
   return asset?.type === "audio" ? "song_guide" : "reference";
+}
+
+function referenceKindForSlot(
+  references: readonly RadianceReferenceInput[],
+  slotId: string,
+  fallback: RadianceReferenceInput["mediaKind"],
+): RadianceReferenceInput["mediaKind"] {
+  const index = references.findIndex(
+    (reference, referenceIndex) =>
+      referenceSlotId(reference, referenceIndex) === slotId,
+  );
+  return index >= 0 ? references[index].mediaKind : fallback;
 }
 
 /** Apply a validated session commit to the native Radiance controller. */
@@ -205,15 +218,57 @@ export function commitRadianceSession(
       if (!asset) continue;
       const reference: RadianceReferenceInput = {
         assetId: asset.id,
-        mediaKind: referenceMediaKind(asset),
+        mediaKind: referenceKindForSlot(
+          references,
+          media.slotId,
+          referenceMediaKind(asset),
+        ),
       };
       references.splice(media.moveTo ?? references.length, 0, reference);
+      continue;
+    }
+    if (media.kind === "attach-capture") {
+      const file =
+        media.capture.kind === "frame"
+          ? media.capture.file
+          : media.capture.options?.preparedVideoFile ?? media.capture.thumbnailFile;
+      if (!file) continue;
+      const mediaKind = referenceKindForSlot(
+        references,
+        media.slotId,
+        "reference",
+      );
+      void addLocalAsset(file)
+        .then((asset) => {
+          if (!asset) return;
+          controller.setReferences([
+            ...controller.references,
+            { assetId: asset.id, mediaKind },
+          ]);
+        })
+        .catch(() => undefined);
+      continue;
+    }
+    if (media.kind === "set-option") {
+      const index = references.findIndex(
+        (reference, referenceIndex) =>
+          referenceSlotId(reference, referenceIndex) === media.slotId,
+      );
+      if (index >= 0) {
+        references[index] = {
+          ...references[index],
+          options: {
+            ...(references[index].options ?? {}),
+            [media.optionId]: media.value,
+          },
+        };
+      }
       continue;
     }
     if (media.kind === "remove") {
       const index = references.findIndex(
         (reference, referenceIndex) =>
-          referenceSlotId(reference, referenceIndex, assets) === media.slotId,
+          referenceSlotId(reference, referenceIndex) === media.slotId,
       );
       if (index >= 0) references.splice(index, 1);
       continue;
@@ -221,7 +276,7 @@ export function commitRadianceSession(
     if (media.kind === "move") {
       const from = references.findIndex(
         (reference, referenceIndex) =>
-          referenceSlotId(reference, referenceIndex, assets) === media.slotId,
+          referenceSlotId(reference, referenceIndex) === media.slotId,
       );
       if (from >= 0) {
         const [reference] = references.splice(from, 1);

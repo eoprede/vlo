@@ -387,6 +387,7 @@ def resolve_media_inputs(
                 media_type=media_type,
                 filename=path.name,
                 position=reference.position,
+                options=reference.options,
             )
         )
     return resolved

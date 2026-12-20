@@ -164,6 +164,27 @@ describe("staged editor drag identity", () => {
     view.unmount();
   });
 
+  it("preserves presentation metadata on repeatable inputs", () => {
+    const presentation = {
+      section: { id: "inputs" },
+      group: { id: "shared", title: "Shared references" },
+    };
+    mounted = mountGenerationSession({
+      inputs: [
+        {
+          ...SESSION_INPUT,
+          presentation,
+          repeatable: { max: 2, optionIds: [] },
+        },
+      ],
+    });
+    useGenerationStore.setState({ workflowInputs: [] });
+    const view = render(<StagedEditor />);
+
+    expect(screen.getByText("Shared references")).toBeInTheDocument();
+    view.unmount();
+  });
+
   it("mounts both surfaces over the same input during a takeover", () => {
     mountPanelAndSession();
     const view = render(<Editors takeoverOpen={true} />);

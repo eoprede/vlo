@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { GenerationInputs } from "./GenerationInputs";
 import { generationPanelSectionRegistry } from "../services/GenerationPanelSectionRegistry";
-import type { WorkflowSection } from "../services/workflowRules";
+import {
+  createDefaultWorkflowRules,
+  type WorkflowSection,
+} from "../services/workflowRules";
 import { generationSessionService } from "../services/GenerationSessionService";
 import type { GenerationSessionHost } from "../services/generationSessionTypes";
 import { useGenerationStore } from "../useGenerationStore";
@@ -63,10 +66,12 @@ export function GenerationExtensionHosts({
 
   const sections = useMemo<WorkflowSection[]>(() => {
     const selected = activeWorkflowRules?.sections ?? [];
-    const selectedIds = new Set(selected.map((section) => section.id));
+    const selectedContributionIds = new Set(
+      selected.map((section) => section.extension?.contribution_id),
+    );
     const providers = generationPanelSectionRegistry
       .list()
-      .filter((provider) => !selectedIds.has(provider.contributionId))
+      .filter((provider) => !selectedContributionIds.has(provider.contributionId))
       .map((provider) => ({
         id: provider.contributionId,
         title: provider.contributionId,
@@ -80,6 +85,13 @@ export function GenerationExtensionHosts({
   }, [activeWorkflowRules, revision]);
 
   useEffect(() => {
+    if (activeWorkflowRules) return;
+    useGenerationStore.getState().setActiveWorkflowRules(
+      createDefaultWorkflowRules({ sections }),
+    );
+  }, [activeWorkflowRules, sections]);
+
+  useEffect(() => {
     generationSessionService.publish(
       createRadianceSessionPublication(controller, assets, sections),
     );
@@ -88,6 +100,7 @@ export function GenerationExtensionHosts({
   const anchorSlots = useMemo(() => {
     const slots = new Set<string>();
     for (const section of sections) {
+      if (!section.extension) continue;
       const segment = anchorSegment(section.id);
       if (!segment) continue;
       slots.add(`generation.section.${segment}.before`);
@@ -99,7 +112,7 @@ export function GenerationExtensionHosts({
     () =>
       extensionUiSlotRegistry
         .listSlotIds()
-        .filter((slot) => !anchorSlots.has(slot)),
+        .filter((slot) => slot.startsWith("generation.") && !anchorSlots.has(slot)),
     [uiRevision, anchorSlots],
   );
 
