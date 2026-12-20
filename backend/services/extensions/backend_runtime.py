@@ -603,6 +603,22 @@ def _split_included_fallback(
     return None
 
 
+def _low_priority_route_list(
+    routes: list[BaseRoute],
+) -> list[_EffectiveRouteContext]:
+    low_priority_routes: list[_EffectiveRouteContext] = []
+    for route in routes:
+        if not isinstance(route, _IncludedRouter):
+            continue
+        for context, include_contexts in _iter_low_priority_route_contexts(
+            route, (route.include_context,)
+        ):
+            low_priority_routes.append(
+                _wrap_low_priority_context(context, include_contexts)
+            )
+    return low_priority_routes
+
+
 def _include_router_before_frontend_fallback(
     app: FastAPI,
     router: APIRouter,
@@ -611,6 +627,9 @@ def _include_router_before_frontend_fallback(
     previous_route_count = len(app.router.routes)
     try:
         app.include_router(router, prefix=prefix)
+        host_low_priority_routes = _low_priority_route_list(
+            app.router.routes[:previous_route_count]
+        )
         extension_routes, extension_low_priority_routes = _materialize_route_list(
             app.router.routes[previous_route_count:]
         )
@@ -623,6 +642,7 @@ def _include_router_before_frontend_fallback(
         return
 
     del app.router.routes[previous_route_count:]
+    app.router._low_priority_routes.extend(host_low_priority_routes)
     app.router._low_priority_routes.extend(extension_low_priority_routes)
     fallback_index = next(
         (

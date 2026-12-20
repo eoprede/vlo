@@ -726,6 +726,42 @@ def test_low_priority_routes_do_not_hide_effective_raw_paths(tmp_path: Path):
     asyncio.run(scenario())
 
 
+def test_mixed_host_extension_low_priority_precedence(tmp_path: Path):
+    host_dir = tmp_path / "host"
+    extension_dir = tmp_path / "extension"
+    host_dir.mkdir()
+    extension_dir.mkdir()
+    (host_dir / "index.html").write_text("host", encoding="utf-8")
+    (extension_dir / "index.html").write_text("extension", encoding="utf-8")
+
+    def make_router(directory: Path) -> APIRouter:
+        router = APIRouter()
+        router.frontend("/", directory=directory, fallback="index.html", check_dir=True)
+        return router
+
+    native_app = FastAPI()
+    native_app.include_router(make_router(host_dir))
+    native_app.include_router(make_router(extension_dir))
+    app = FastAPI()
+    app.include_router(make_router(host_dir))
+    backend_runtime_module._include_router_before_frontend_fallback(
+        app, make_router(extension_dir), ""
+    )
+
+    async def scenario() -> None:
+        for current_app in (native_app, app):
+            transport = httpx.ASGITransport(app=current_app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                response = await client.get(
+                    "/value", headers={"accept": "text/html"}
+                )
+                assert response.text == "host"
+
+    asyncio.run(scenario())
+
+
 def test_shutdown_runs_in_reverse_activation_order(tmp_path: Path):
     runtime, manager, _artifacts, extensions_root = _create_runtime(tmp_path)
     shutdown_log = tmp_path / "shutdown.log"
