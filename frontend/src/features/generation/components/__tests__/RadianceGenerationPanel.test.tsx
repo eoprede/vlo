@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type {
   RadianceCapabilityManifest,
@@ -9,6 +9,14 @@ import type {
 } from "../../radiance/types";
 import { RadianceGenerationPanel } from "../RadianceGenerationPanel";
 import { generationPanelSectionRegistry } from "../../services/GenerationPanelSectionRegistry";
+import { generationSessionService } from "../../services/GenerationSessionService";
+import { useGenerationInputsDraft } from "../../draft/useGenerationInputsDraft";
+import { GenerationInputsDraftFields } from "../GenerationInputsDraftFields";
+import { useGenerationStore } from "../../useGenerationStore";
+import { createDefaultWorkflowRules } from "../../services/workflowRules";
+import { useAssetStore } from "../../../userAssets";
+import { extensionUiSlotRegistry } from "../../../extensions/ui/publicApi";
+import type { Asset } from "../../../../types/Asset";
 
 const manifest: RadianceCapabilityManifest = {
   model: "model-a",
@@ -83,6 +91,11 @@ function makeController(
     refreshQueue: vi.fn(),
     ...overrides,
   } as RadianceGenerationController;
+}
+
+function StagedDraft() {
+  const draft = useGenerationInputsDraft(["141:image"]);
+  return <GenerationInputsDraftFields controller={draft} />;
 }
 
 function parameter(
@@ -381,6 +394,97 @@ describe("RadianceGenerationPanel", () => {
       expect(renderHost).toHaveBeenCalled();
     } finally {
       registration.dispose();
+    }
+  });
+
+  it("mounts and publishes the production generation session", async () => {
+    const asset: Asset = {
+      id: "141",
+      hash: "hash",
+      name: "Start frame",
+      type: "image",
+      src: "blob:asset",
+      createdAt: 0,
+    };
+    useAssetStore.setState({ assets: [asset] });
+    const registration = generationPanelSectionRegistry.register({
+      providerId: "example.draft",
+      contributionId: "draft-section",
+      render: () => <StagedDraft />,
+    });
+    try {
+      render(
+        <RadianceGenerationPanel
+          controller={makeController({
+            references: [{ assetId: "141", mediaKind: "reference" }],
+          })}
+        />,
+      );
+      await waitFor(() =>
+        expect(screen.getAllByText("Start frame").length).toBeGreaterThan(0),
+      );
+      expect(
+        generationSessionService.getSnapshot()?.inputs.some(
+          (input) => input.id === "141:image",
+        ),
+      ).toBe(true);
+    } finally {
+      registration.dispose();
+      useAssetStore.setState({ assets: [] });
+    }
+  });
+
+  it("preserves UI-only slots and workflow-selected section metadata", () => {
+    const renderHost = vi.fn(() => <div>Selected host</div>);
+    const providerRegistration = generationPanelSectionRegistry.register({
+      providerId: "example.host",
+      contributionId: "host-section",
+      render: renderHost,
+    });
+    const uiRegistration = extensionUiSlotRegistry
+      .bind({
+        extension: { id: "example.ui", version: "1.0.0" },
+        signal: new AbortController().signal,
+        own: <T,>(resource: T) => resource,
+        report: vi.fn(),
+      })
+      .registerComponent({
+        id: "ui-only",
+        apiVersion: 1,
+        slot: "generation.section.prompts.after",
+        kind: "trusted-react",
+        component: () => <div>UI only</div>,
+      });
+    useGenerationStore.getState().setActiveWorkflowRules(
+      createDefaultWorkflowRules({
+        sections: [
+          {
+            id: "prompts",
+            title: "Selected title",
+            order: 7,
+            extension: {
+              extension_id: "example.host",
+              contribution_id: "host-section",
+              config: { answer: 42 },
+            },
+          },
+        ],
+      }),
+    );
+    try {
+      render(<RadianceGenerationPanel controller={makeController()} />);
+      expect(screen.getAllByText("UI only")).toHaveLength(1);
+      expect(screen.getByText("Selected title")).toBeInTheDocument();
+      expect(renderHost).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sectionId: "prompts",
+          config: { answer: 42 },
+        }),
+      );
+    } finally {
+      providerRegistration.dispose();
+      uiRegistration.dispose();
+      useGenerationStore.getState().setActiveWorkflowRules(null);
     }
   });
 });

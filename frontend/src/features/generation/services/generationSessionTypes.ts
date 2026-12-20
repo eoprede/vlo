@@ -2,7 +2,8 @@ import type {
   GenerationEffectJsonValue,
   GenerationWidgetTarget,
 } from "../pipeline/types";
-import type { WidgetValueType } from "../types";
+import type { WidgetValueType, WorkflowInputPresentation } from "../types";
+import type { WorkflowSection } from "./workflowRules";
 import type { GenerationCapturedMedia } from "../utils/capturedMedia";
 import type { Asset } from "../../../types/Asset";
 
@@ -144,6 +145,8 @@ export interface GenerationInputSnapshot {
   readonly label: string;
   readonly description?: string;
   readonly inputType: "text" | "image" | "video" | "audio";
+  /** Panel presentation retained for grouped draft rendering. */
+  readonly presentation?: WorkflowInputPresentation;
   /** Present for text inputs only. */
   readonly value?: string;
   /** Repeatable (batch) media inputs only. */
@@ -207,6 +210,7 @@ export interface GenerationSessionSnapshot {
   readonly workflow: GenerationWorkflowSnapshot;
   readonly inputs: readonly GenerationInputSnapshot[];
   readonly editableWidgets: readonly GenerationEditableWidgetSnapshot[];
+  readonly sections?: readonly WorkflowSection[];
   readonly readiness: GenerationSessionReadiness;
   readonly submission: GenerationSessionSubmission;
 }
@@ -224,6 +228,7 @@ export interface GenerationSessionPublication {
   readonly nodes: readonly GenerationNodeSnapshot[];
   readonly inputs: readonly GenerationInputSnapshot[];
   readonly editableWidgets: readonly GenerationEditableWidgetSnapshot[];
+  readonly sections?: readonly WorkflowSection[];
   readonly readiness: GenerationSessionReadiness;
   readonly submission: GenerationSessionSubmission;
 }

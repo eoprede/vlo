@@ -179,6 +179,7 @@ function workflowInputFromSnapshot(
     description: snapshot.description,
     currentValue: snapshot.value ?? null,
     origin: "inferred",
+    ...(snapshot.presentation ? { presentation: snapshot.presentation } : {}),
     ...(snapshot.repeatable
       ? {
           presentation: {

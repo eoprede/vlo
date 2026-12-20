@@ -34,7 +34,10 @@ import type {
   RadianceReferenceInput,
 } from "../radiance/types";
 import { filterReferencesForOperation } from "../radiance/capabilities";
-import { importRadianceJobOutputs } from "../utils/radianceOutputImport";
+import {
+  importRadianceOutput,
+  radianceOutputImportKey,
+} from "../utils/radianceOutputImport";
 
 const RADIANCE_ACTIVE_JOBS_STORAGE_PREFIX = "vlo.radiance.activeJobs.";
 
@@ -505,7 +508,8 @@ export function useRadianceGeneration(
   const [queue, setQueue] = useState<RadianceQueueStatus>(emptyQueue);
   const [jobs, setJobs] = useState<RadianceGenerationJob[]>(() => readStoredJobs(projectId));
   const jobsRef = useRef(jobs);
-  const importedJobsRef = useRef(new Set<string>());
+  const importedOutputsRef = useRef(new Set<string>());
+  const pendingOutputsRef = useRef(new Set<string>());
   const [backendInstanceId, setBackendInstanceId] = useState<string | null>(() =>
     readStorage(RADIANCE_BACKEND_INSTANCE_STORAGE_KEY),
   );
@@ -593,14 +597,26 @@ export function useRadianceGeneration(
   useEffect(() => {
     let active = true;
     for (const job of jobs) {
-      if (job.status !== "succeeded" && job.status !== "completed") continue;
-      if (job.outputs.length === 0) continue;
-      const importKey = `${projectId ?? ""}:${job.generationId}`;
-      if (importedJobsRef.current.has(importKey)) continue;
-      importedJobsRef.current.add(importKey);
-      void importRadianceJobOutputs(job).catch((cause: unknown) => {
-        if (active) setError(errorMessage(cause));
-      });
+      if (!TERMINAL_STATUSES.has(job.status)) continue;
+      for (const output of job.outputs) {
+        const importKey = `${projectId ?? ""}:${radianceOutputImportKey(job, output)}`;
+        if (
+          importedOutputsRef.current.has(importKey) ||
+          pendingOutputsRef.current.has(importKey)
+        ) {
+          continue;
+        }
+        pendingOutputsRef.current.add(importKey);
+        void importRadianceOutput(job, output)
+          .then(() => {
+            importedOutputsRef.current.add(importKey);
+            pendingOutputsRef.current.delete(importKey);
+          })
+          .catch((cause: unknown) => {
+            pendingOutputsRef.current.delete(importKey);
+            if (active) setError(errorMessage(cause));
+          });
+      }
     }
     return () => {
       active = false;

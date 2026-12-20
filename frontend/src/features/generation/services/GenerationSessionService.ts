@@ -412,6 +412,13 @@ function sameRepeatable(
   );
 }
 
+function samePresentation(
+  left: GenerationInputSnapshot["presentation"],
+  right: GenerationInputSnapshot["presentation"],
+): boolean {
+  return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+}
+
 function sameInputs(
   left: readonly GenerationInputSnapshot[],
   right: readonly GenerationInputSnapshot[],
@@ -428,6 +435,7 @@ function sameInputs(
       input.description === other.description &&
       input.inputType === other.inputType &&
       input.value === other.value &&
+      samePresentation(input.presentation, other.presentation) &&
       sameRepeatable(input.repeatable, other.repeatable) &&
       // Attaching, reordering, clearing, or toggling a reference has to
       // republish: the media projection is the only thing that carries it, and
@@ -467,6 +475,7 @@ function samePublication(
     snapshot.workflow.nodes === next.nodes &&
     sameInputs(snapshot.inputs, next.inputs) &&
     sameEditableWidgets(snapshot.editableWidgets, next.editableWidgets) &&
+    JSON.stringify(snapshot.sections ?? []) === JSON.stringify(next.sections ?? []) &&
     snapshot.readiness.isLoading === next.readiness.isLoading &&
     snapshot.readiness.isReady === next.readiness.isReady &&
     snapshot.readiness.hasError === next.readiness.hasError &&
@@ -550,6 +559,9 @@ export class GenerationSessionService {
       }),
       inputs: Object.freeze([...publication.inputs]),
       editableWidgets: Object.freeze([...publication.editableWidgets]),
+      ...(publication.sections
+        ? { sections: Object.freeze([...publication.sections]) }
+        : {}),
       readiness: Object.freeze({ ...publication.readiness }),
       submission: Object.freeze({ ...publication.submission }),
     }) as GenerationSessionSnapshot;

@@ -1,0 +1,233 @@
+import type { Asset } from "../../../types/Asset";
+import type {
+  GenerationEditableWidgetSnapshot,
+  GenerationInputSnapshot,
+  GenerationMediaItemSnapshot,
+  GenerationNodeSnapshot,
+  GenerationSessionCommit,
+  GenerationSessionPublication,
+  GenerationSessionJsonValue,
+} from "../services/generationSessionTypes";
+import type { WorkflowSection } from "../services/workflowRules";
+import type { WidgetValueType } from "../types";
+import { isCoreParameter, isMediaParameter } from "./capabilities";
+import type { RadianceGenerationController, RadianceReferenceInput } from "./types";
+
+function sessionJsonValue(value: unknown): GenerationSessionJsonValue {
+  try {
+    return JSON.parse(JSON.stringify(value)) as GenerationSessionJsonValue;
+  } catch {
+    return null;
+  }
+}
+
+const EMPTY_NODES: readonly GenerationNodeSnapshot[] = [];
+
+function widgetValueType(dataType: string): WidgetValueType {
+  if (dataType === "boolean") return "boolean";
+  if (dataType === "integer") return "int";
+  if (dataType === "number") return "float";
+  if (dataType === "string") return "string";
+  return "unknown";
+}
+
+function primitiveChoices(
+  choices: readonly unknown[] | undefined,
+): (string | number | boolean)[] | null {
+  if (!choices) return null;
+  return choices.filter(
+    (choice): choice is string | number | boolean =>
+      typeof choice === "string" ||
+      typeof choice === "number" ||
+      typeof choice === "boolean",
+  );
+}
+
+function assetMediaType(asset: Asset | undefined): "image" | "video" | "audio" {
+  if (asset?.type === "video") return "video";
+  if (asset?.type === "audio") return "audio";
+  return "image";
+}
+
+function createPromptInput(prompt: string): GenerationInputSnapshot {
+  return {
+    id: "prompt",
+    nodeId: "prompt",
+    param: "prompt",
+    label: "Prompt",
+    inputType: "text",
+    value: prompt,
+    presentation: {
+      section: { id: "prompts" },
+      group: { id: "prompt", title: "Prompt" },
+    },
+  };
+}
+
+function createReferenceInputs(
+  controller: RadianceGenerationController,
+  assets: readonly Asset[],
+): GenerationInputSnapshot[] {
+  return controller.references.flatMap((reference, index) => {
+    const asset = assets.find((candidate) => candidate.id === reference.assetId);
+    if (!asset) return [];
+    const mediaType = assetMediaType(asset);
+    const id = index === 0
+      ? `${asset.id}:${mediaType}`
+      : `${asset.id}:${mediaType}:${index}`;
+    const item: GenerationMediaItemSnapshot = {
+      slotId: `${asset.id}:${mediaType}:${index}`,
+      itemId: `media-${asset.id}-${index}`,
+      ordinal: index,
+      source: "asset",
+      assetId: asset.id,
+      displayName: asset.name,
+      thumbnail: asset.thumbnail,
+      mediaType,
+      hasAudio: asset.hasAudio ?? null,
+      options: mediaType === "video" && asset.hasAudio ? { audio: true } : {},
+      preparing: false,
+    };
+    return [
+      {
+        id,
+        nodeId: asset.id,
+        param: mediaType,
+        label: asset.name,
+        inputType: mediaType,
+        media: [item],
+        presentation: {
+          section: { id: "inputs" },
+          group: { id: "references", title: "References" },
+        },
+      },
+    ];
+  });
+}
+
+function createEditableWidgets(
+  controller: RadianceGenerationController,
+): GenerationEditableWidgetSnapshot[] {
+  return (controller.manifest?.parameters ?? [])
+    .filter((parameter) => !isCoreParameter(parameter) && !isMediaParameter(parameter))
+    .map((parameter) => ({
+      target: { nodeId: parameter.name, widget: parameter.name },
+      valueType: widgetValueType(parameter.data_type),
+      value: sessionJsonValue(
+        controller.parameters[parameter.name] ?? parameter.default ?? null,
+      ),
+      options: primitiveChoices(parameter.choices),
+      min: parameter.minimum ?? null,
+      max: parameter.maximum ?? null,
+      trueValue: parameter.data_type === "boolean" ? true : null,
+      falseValue: parameter.data_type === "boolean" ? false : null,
+    }));
+}
+
+export function createRadianceSessionPublication(
+  controller: RadianceGenerationController,
+  assets: readonly Asset[],
+  sections: readonly WorkflowSection[] = [],
+): GenerationSessionPublication {
+  return {
+    sourceId: controller.selectedModel || null,
+    instanceId: controller.backendInstanceId,
+    fingerprint: JSON.stringify({
+      model: controller.selectedModel,
+      operation: controller.operation,
+      parameters: controller.parameters,
+      references: controller.references,
+    }),
+    mode: "temporary",
+    nodes: EMPTY_NODES,
+    inputs: [
+      createPromptInput(controller.prompt),
+      ...createReferenceInputs(controller, assets),
+    ],
+    editableWidgets: createEditableWidgets(controller),
+    ...(sections.length > 0 ? { sections } : {}),
+    readiness: {
+      isLoading: controller.isLoading || controller.isRefreshing,
+      isReady: Boolean(controller.manifest),
+      hasError: Boolean(controller.error),
+    },
+    submission: {
+      isBusy: controller.isGenerating,
+      queuedCount: controller.queue.activeCount + controller.queue.pendingCount,
+      canSubmit: Boolean(controller.manifest && !controller.isGenerating),
+    },
+  };
+}
+
+function referenceSlotId(
+  reference: RadianceReferenceInput,
+  index: number,
+  assets: readonly Asset[],
+): string {
+  const asset = assets.find((candidate) => candidate.id === reference.assetId);
+  return `${reference.assetId}:${assetMediaType(asset)}:${index}`;
+}
+
+function referenceMediaKind(asset: Asset | undefined): RadianceReferenceInput["mediaKind"] {
+  return asset?.type === "audio" ? "song_guide" : "reference";
+}
+
+/** Apply a validated session commit to the native Radiance controller. */
+export function commitRadianceSession(
+  controller: RadianceGenerationController,
+  update: GenerationSessionCommit,
+  assets: readonly Asset[],
+): void {
+  for (const [inputId, value] of update.textInputs) {
+    if (inputId === "prompt") {
+      controller.setPrompt(value);
+      continue;
+    }
+    const parameter = controller.manifest?.parameters.find(
+      (candidate) => candidate.name === inputId || candidate.api_field === inputId,
+    );
+    if (parameter) controller.setParameter(parameter.name, value);
+  }
+
+  for (const widget of update.widgets) {
+    const parameter = controller.manifest?.parameters.find(
+      (candidate) =>
+        candidate.name === widget.target.widget ||
+        candidate.api_field === widget.target.widget,
+    );
+    if (parameter) controller.setParameter(parameter.name, widget.value);
+  }
+
+  const references = [...controller.references];
+  for (const media of update.media) {
+    if (media.kind === "attach") {
+      const asset = assets.find((candidate) => candidate.id === media.assetId);
+      if (!asset) continue;
+      const reference: RadianceReferenceInput = {
+        assetId: asset.id,
+        mediaKind: referenceMediaKind(asset),
+      };
+      references.splice(media.moveTo ?? references.length, 0, reference);
+      continue;
+    }
+    if (media.kind === "remove") {
+      const index = references.findIndex(
+        (reference, referenceIndex) =>
+          referenceSlotId(reference, referenceIndex, assets) === media.slotId,
+      );
+      if (index >= 0) references.splice(index, 1);
+      continue;
+    }
+    if (media.kind === "move") {
+      const from = references.findIndex(
+        (reference, referenceIndex) =>
+          referenceSlotId(reference, referenceIndex, assets) === media.slotId,
+      );
+      if (from >= 0) {
+        const [reference] = references.splice(from, 1);
+        references.splice(media.toOrdinal, 0, reference);
+      }
+    }
+  }
+  controller.setReferences(references);
+}

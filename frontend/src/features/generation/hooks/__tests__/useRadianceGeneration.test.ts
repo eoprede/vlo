@@ -596,6 +596,58 @@ describe("useRadianceGeneration", () => {
     });
   });
 
+  it("imports finalized outputs from interrupted deliveries and retries failures", async () => {
+    const socket = makeSocket();
+    renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    const radianceManifest = {
+      generation_id: "generation-interrupted",
+      provider: "radiance",
+      model: "model-a",
+    };
+    const event = {
+      type: "radiance_event",
+      data: {
+        generation_id: "generation-interrupted",
+        status: "interrupted",
+        data: {
+          manifest: radianceManifest,
+          outputs: [
+            {
+              filename: "first.png",
+              download_url: "/radiance/outputs/generation-interrupted/first.png",
+              mime_type: "image/png",
+            },
+            {
+              filename: "second.png",
+              download_url: "/radiance/outputs/generation-interrupted/second.png",
+              mime_type: "image/png",
+            },
+          ],
+        },
+      },
+    };
+    mocks.fetchOutput.mockReset();
+    mocks.fetchOutput.mockImplementationOnce(async () => {
+      throw new Error("first download failed");
+    });
+    mocks.fetchOutput.mockImplementation(async (output: { filename: string; mime_type?: string }) =>
+      new File(["output"], output.filename, { type: output.mime_type ?? "image/png" }),
+    );
+
+    act(() => socket.emit(event));
+    await waitFor(() => expect(mocks.addLocalAsset).toHaveBeenCalledTimes(2));
+    expect(mocks.fetchOutput.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(
+      mocks.addLocalAsset.mock.calls
+        .map((call) => call[1]?.radianceManifest?.output_filename)
+        .sort(),
+    ).toEqual(["first.png", "second.png"]);
+
+    act(() => socket.emit(event));
+    await waitFor(() => expect(mocks.addLocalAsset).toHaveBeenCalledTimes(2));
+    expect(mocks.addLocalAsset).toHaveBeenCalledTimes(2);
+  });
+
   it("consumes normalized VLO delivery updates", async () => {
     const socket = makeSocket();
     const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));

@@ -65,8 +65,12 @@ function DroppableProbe() {
 }
 
 /** The staged editor as a caller assembles it: one draft, one renderer. */
-function StagedEditor() {
-  const draft = useGenerationInputsDraft([INPUT_ID]);
+function StagedEditor({
+  inputIds = [INPUT_ID],
+}: {
+  inputIds?: readonly string[];
+}) {
+  const draft = useGenerationInputsDraft(inputIds);
   return <GenerationInputsDraftFields controller={draft} />;
 }
 
@@ -137,6 +141,26 @@ describe("staged editor drag identity", () => {
 
     expect(screen.getByTestId("generation-inputs-draft")).toBeTruthy();
     expect(screen.getByText("Start frame")).toBeInTheDocument();
+    view.unmount();
+  });
+
+  it("preserves presentation groups from session snapshots", () => {
+    const presentation = {
+      section: { id: "inputs" },
+      group: { id: "shared", title: "Shared references" },
+    };
+    mounted = mountGenerationSession({
+      inputs: [
+        { ...SESSION_INPUT, presentation },
+        { ...SESSION_INPUT, id: "142:image", nodeId: "142", presentation },
+      ],
+    });
+    useGenerationStore.setState({ workflowInputs: [] });
+    const view = render(
+      <StagedEditor inputIds={["141:image", "142:image"]} />,
+    );
+
+    expect(screen.getByText("Shared references")).toBeInTheDocument();
     view.unmount();
   });
 

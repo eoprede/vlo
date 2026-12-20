@@ -522,7 +522,7 @@ function RadianceGenerationPanelView({
         </Box>
       ) : null}
       <GenerationJobList jobs={controller.jobs} onCancel={(generationId) => void controller.cancel(generationId)} />
-      <GenerationExtensionHosts />
+      <GenerationExtensionHosts controller={controller} />
     </Box>
   );
 }

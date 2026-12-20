@@ -1,19 +1,73 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { GenerationInputs } from "./GenerationInputs";
 import { generationPanelSectionRegistry } from "../services/GenerationPanelSectionRegistry";
 import type { WorkflowSection } from "../services/workflowRules";
+import { generationSessionService } from "../services/GenerationSessionService";
+import type { GenerationSessionHost } from "../services/generationSessionTypes";
+import { useGenerationStore } from "../useGenerationStore";
+import { useAssetStore } from "../../userAssets";
+import {
+  anchorSegment,
+  ExtensionUiSlot,
+  extensionUiSlotRegistry,
+} from "../../extensions/ui/publicApi";
+import type { RadianceGenerationController } from "../radiance/types";
+import {
+  commitRadianceSession,
+  createRadianceSessionPublication,
+} from "../radiance/session";
 
-const subscribe = (listener: () => void) =>
+const subscribeToPanelSections = (listener: () => void) =>
   generationPanelSectionRegistry.subscribe(listener);
-const getRevision = () => generationPanelSectionRegistry.getRevision();
+const getPanelSectionRevision = () => generationPanelSectionRegistry.getRevision();
+const subscribeToUiSlots = (listener: () => void) =>
+  extensionUiSlotRegistry.subscribe(listener);
+const getUiSlotRevision = () => extensionUiSlotRegistry.getRevision();
 const noop = () => undefined;
 
-/** Mount rule-selected extension bodies without reviving the legacy workflow store. */
-export function GenerationExtensionHosts() {
-  const revision = useSyncExternalStore(subscribe, getRevision, getRevision);
-  const sections = useMemo<WorkflowSection[]>(
-    () =>
-      generationPanelSectionRegistry.list().map((provider) => ({
+/** Mount extension bodies and publish the native generation session. */
+export function GenerationExtensionHosts({
+  controller,
+}: {
+  controller: RadianceGenerationController;
+}) {
+  const revision = useSyncExternalStore(
+    subscribeToPanelSections,
+    getPanelSectionRevision,
+    getPanelSectionRevision,
+  );
+  const uiRevision = useSyncExternalStore(
+    subscribeToUiSlots,
+    getUiSlotRevision,
+    getUiSlotRevision,
+  );
+  const activeWorkflowRules = useGenerationStore(
+    (state) => state.activeWorkflowRules,
+  );
+  const assets = useAssetStore((state) => state.assets);
+  const controllerRef = useRef(controller);
+  controllerRef.current = controller;
+  const assetsRef = useRef(assets);
+  assetsRef.current = assets;
+  const hostRef = useRef<GenerationSessionHost | null>(null);
+  if (!hostRef.current) {
+    hostRef.current = {
+      commit: (update) =>
+        commitRadianceSession(controllerRef.current, update, assetsRef.current),
+      resolveAsset: (assetId) =>
+        assetsRef.current.find((asset) => asset.id === assetId) ?? null,
+    };
+  }
+
+  useEffect(() => generationSessionService.mount(hostRef.current!), []);
+
+  const sections = useMemo<WorkflowSection[]>(() => {
+    const selected = activeWorkflowRules?.sections ?? [];
+    const selectedIds = new Set(selected.map((section) => section.id));
+    const providers = generationPanelSectionRegistry
+      .list()
+      .filter((provider) => !selectedIds.has(provider.contributionId))
+      .map((provider) => ({
         id: provider.contributionId,
         title: provider.contributionId,
         extension: {
@@ -21,30 +75,59 @@ export function GenerationExtensionHosts() {
           contribution_id: provider.contributionId,
           config: {},
         },
-      })),
-    [revision],
+      }));
+    return [...selected, ...providers];
+  }, [activeWorkflowRules, revision]);
+
+  useEffect(() => {
+    generationSessionService.publish(
+      createRadianceSessionPublication(controller, assets, sections),
+    );
+  }, [controller, assets, sections]);
+
+  const anchorSlots = useMemo(() => {
+    const slots = new Set<string>();
+    for (const section of sections) {
+      const segment = anchorSegment(section.id);
+      if (!segment) continue;
+      slots.add(`generation.section.${segment}.before`);
+      slots.add(`generation.section.${segment}.after`);
+    }
+    return slots;
+  }, [sections]);
+  const uiSlots = useMemo(
+    () =>
+      extensionUiSlotRegistry
+        .listSlotIds()
+        .filter((slot) => !anchorSlots.has(slot)),
+    [uiRevision, anchorSlots],
   );
 
   return (
-    <GenerationInputs
-      inputs={[]}
-      sections={sections}
-      workflowId={null}
-      textValues={{}}
-      onTextValueCommit={noop}
-      mediaInputs={{}}
-      onInputDrop={noop}
-      onExternalInputDrop={noop}
-      onInputClear={noop}
-      onSwapMediaInputs={noop}
-      onMoveMediaInput={noop}
-      onToggleMediaInputOption={noop}
-      onClickSelect={noop}
-      widgetInputs={[]}
-      widgetValues={{}}
-      randomizeToggles={{}}
-      onWidgetChange={noop}
-      onToggleRandomize={noop}
-    />
+    <>
+      {uiSlots.map((slot) => (
+        <ExtensionUiSlot key={slot} slot={slot} />
+      ))}
+      <GenerationInputs
+        inputs={[]}
+        sections={sections}
+        workflowId={controller.selectedModel || null}
+        textValues={{}}
+        onTextValueCommit={noop}
+        mediaInputs={{}}
+        onInputDrop={noop}
+        onExternalInputDrop={noop}
+        onInputClear={noop}
+        onSwapMediaInputs={noop}
+        onMoveMediaInput={noop}
+        onToggleMediaInputOption={noop}
+        onClickSelect={noop}
+        widgetInputs={[]}
+        widgetValues={{}}
+        randomizeToggles={{}}
+        onWidgetChange={noop}
+        onToggleRandomize={noop}
+      />
+    </>
   );
 }
