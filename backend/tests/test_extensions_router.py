@@ -46,7 +46,7 @@ def _create_package(extensions_root: Path, extension_id: str) -> Path:
         'import "./assets/chunk.js";\nexport function activate() {}\n',
         encoding="utf-8",
     )
-    chunk.write_text("export const chunk = 1;\n", encoding="utf-8")
+    chunk.write_bytes(b"export const chunk = 1;\n")
     (package_dir / "backend-secret.txt").write_text("not public\n", encoding="utf-8")
     manifest = {
         "manifestVersion": 1,

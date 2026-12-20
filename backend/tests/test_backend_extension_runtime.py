@@ -8,7 +8,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
+from fastapi.routing import iter_route_contexts
 
 import services.extensions.backend_runtime as backend_runtime_module
 
@@ -425,6 +426,68 @@ def test_invalid_router_rolls_back_extension_shutdown(tmp_path: Path):
         route.path.startswith("/app/extensions/example.routes/api")
         for route in app.routes
     )
+
+
+def test_included_router_routes_use_effective_paths():
+    app = FastAPI()
+    router = APIRouter()
+    nested_router = APIRouter()
+
+    @nested_router.get("/value")
+    def get_value():
+        return {"value": 42}
+
+    router.include_router(nested_router, prefix="/nested")
+
+    backend_runtime_module._validate_router(app, router, "/api")
+    backend_runtime_module._include_router_before_frontend_fallback(app, router, "/api")
+
+    route_paths = [route.path for route in app.routes]
+    assert "/api/nested/value" in route_paths
+
+
+def test_included_router_duplicate_routes_are_rejected():
+    router = APIRouter()
+    first_router = APIRouter()
+    second_router = APIRouter()
+
+    @first_router.get("/same")
+    def first():
+        return 1
+
+    @second_router.get("/same")
+    def second():
+        return 2
+
+    router.include_router(first_router)
+    router.include_router(second_router)
+
+    with pytest.raises(
+        backend_runtime_module.BackendExtensionActivationError,
+        match="duplicate extension route",
+    ):
+        backend_runtime_module._validate_router(FastAPI(), router, "/api")
+
+
+def test_included_fallback_route_is_ordered_after_extension_routes():
+    app = FastAPI()
+    fallback_router = APIRouter()
+
+    @fallback_router.get("/{full_path:path}")
+    def frontend_fallback(full_path: str):
+        return {"path": full_path}
+
+    app.include_router(fallback_router)
+    router = APIRouter()
+
+    @router.get("/value")
+    def get_value():
+        return {"value": 42}
+
+    backend_runtime_module._include_router_before_frontend_fallback(app, router, "/api")
+
+    route_paths = [route.path for route in iter_route_contexts(app.routes)]
+    assert route_paths.index("/api/value") < route_paths.index("/{full_path:path}")
 
 
 def test_shutdown_runs_in_reverse_activation_order(tmp_path: Path):

@@ -10,6 +10,7 @@ import logging
 import math
 import sys
 import threading
+from copy import copy
 from dataclasses import dataclass
 from importlib.machinery import ModuleSpec
 from pathlib import Path, PurePosixPath
@@ -17,6 +18,8 @@ from types import ModuleType
 from typing import Awaitable, Callable, Literal
 
 from fastapi import APIRouter, FastAPI
+from fastapi.routing import APIRoute, iter_route_contexts
+from starlette.routing import BaseRoute
 
 from services.extensions.capabilities import ExtensionCapabilityRegistrar
 from services.extensions.backend_artifacts import (
@@ -299,7 +302,7 @@ def _validate_route_path(path: str) -> None:
 
 def _validate_router(app: FastAPI, router: APIRouter, prefix: str) -> None:
     existing_keys: set[tuple[str, str]] = set()
-    for route in app.routes:
+    for route in iter_route_contexts(app.routes):
         path = getattr(route, "path", None)
         if not isinstance(path, str):
             continue
@@ -307,7 +310,7 @@ def _validate_router(app: FastAPI, router: APIRouter, prefix: str) -> None:
         existing_keys.update(_route_keys(path, methods))
 
     extension_keys: set[tuple[str, str]] = set()
-    for route in router.routes:
+    for route in iter_route_contexts(router.routes):
         path = getattr(route, "path", None)
         if not isinstance(path, str):
             raise BackendExtensionActivationError(
@@ -332,6 +335,47 @@ def _validate_router(app: FastAPI, router: APIRouter, prefix: str) -> None:
         extension_keys.update(keys)
 
 
+def _materialize_included_routes(route: BaseRoute) -> list[BaseRoute]:
+    effective_route_contexts = getattr(route, "effective_route_contexts", None)
+    if effective_route_contexts is None:
+        return [route]
+
+    effective_low_priority_routes = getattr(
+        route, "effective_low_priority_routes", None
+    )
+    if effective_low_priority_routes is not None and effective_low_priority_routes():
+        # Low-priority routes live outside effective_route_contexts(); retain
+        # the original inclusion so materialization cannot drop them.
+        return [route]
+
+    # FastAPI 0.168 stores an included router as one route without a path.
+    # Materialize its effective routes so existing introspection sees the same
+    # paths as FastAPI's own route-context API.
+    materialized_routes: list[BaseRoute] = []
+    for context in effective_route_contexts():
+        if context.starlette_route is not None:
+            materialized_routes.append(context.starlette_route)
+            continue
+
+        original_route = context.original_route
+        if not isinstance(original_route, APIRoute):
+            # Some native route groups have no standalone effective route.
+            # Retain FastAPI's inclusion path for those instead of losing their
+            # routing or dependency behavior.
+            return [route]
+
+        # Clone the original route to retain custom APIRoute subclasses while
+        # applying the effective path, dependencies, and handler state.
+        effective_route = copy(original_route)
+        for name, value in vars(context).items():
+            if name not in {"original_route", "starlette_route", "app"}:
+                setattr(effective_route, name, value)
+        assert context.app is not None
+        effective_route.app = context.app
+        materialized_routes.append(effective_route)
+    return materialized_routes
+
+
 def _include_router_before_frontend_fallback(
     app: FastAPI,
     router: APIRouter,
@@ -340,11 +384,16 @@ def _include_router_before_frontend_fallback(
     previous_route_count = len(app.router.routes)
     try:
         app.include_router(router, prefix=prefix)
+        extension_routes = [
+            materialized_route
+            for route in app.router.routes[previous_route_count:]
+            for materialized_route in _materialize_included_routes(route)
+        ]
     except Exception:
         del app.router.routes[previous_route_count:]
         raise
-    extension_routes = app.router.routes[previous_route_count:]
     if not extension_routes:
+        del app.router.routes[previous_route_count:]
         return
 
     del app.router.routes[previous_route_count:]
@@ -352,7 +401,10 @@ def _include_router_before_frontend_fallback(
         (
             index
             for index, route in enumerate(app.router.routes)
-            if getattr(route, "path", None) == "/{full_path:path}"
+            if any(
+                route_context.path == "/{full_path:path}"
+                for route_context in iter_route_contexts([route])
+            )
         ),
         len(app.router.routes),
     )
