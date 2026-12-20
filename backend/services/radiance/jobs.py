@@ -704,13 +704,18 @@ class GenerationQueue:
 
     async def _emit(self, entry: _QueueEntry, event: RadianceDeliveryEvent) -> None:
         event_status = normalize_generation_status(event.status)
-        status = event_status
-        if entry.cancel_requested and status in {"interrupted", "failed"}:
-            status = "cancelled"
-        if entry.cancel_requested and entry.status == "cancelled" and event_status != "cancelled":
-            # A late provider event may carry a completed image, but it cannot
-            # resurrect a generation the user already cancelled.
-            status = "cancelled"
+        if entry.status in TERMINAL_GENERATION_STATES:
+            # Once a terminal state is recorded, late provider events may carry
+            # completed image data for preservation but cannot change the state.
+            status = entry.status
+        else:
+            status = event_status
+            if entry.cancel_requested and status in {"interrupted", "failed"}:
+                status = "cancelled"
+            if entry.cancel_requested and entry.status == "cancelled" and event_status != "cancelled":
+                # A late provider event may carry a completed image, but it cannot
+                # resurrect a generation the user already cancelled.
+                status = "cancelled"
         entry.status = status
         entry.manifest.status = status
         entry.updated_at = time.time()
@@ -731,10 +736,25 @@ class GenerationQueue:
         if event_status in {"completed", "succeeded"} and entry.request.operation != "video":
             entry.completed_events.append(event)
         self._persist_state()
+        # Forward the same terminal state that is retained internally.  This
+        # prevents a late provider event from reopening an SSE response or a
+        # frontend job after shutdown has already settled it.
+        event_name = event.event if status == event.status else status
+        delivery_event = event
+        if status != event.status or event_name != event.event:
+            delivery_event = RadianceDeliveryEvent(
+                generation_id=event.generation_id,
+                status=status,
+                event=event_name,
+                data=event.data,
+                job_id=event.job_id,
+                progress=event.progress,
+                error=event.error,
+            )
         callbacks = ([entry.on_event] if entry.on_event is not None else []) + list(self._listeners)
         for callback in callbacks:
             try:
-                result = callback(event)
+                result = callback(delivery_event)
                 if inspect.isawaitable(result):
                     await result
             except Exception:
@@ -818,12 +838,13 @@ class GenerationQueue:
                         error="Generation was interrupted by the backend",
                     ),
                 )
-        except (httpx.HTTPError, asyncio.IncompleteReadError) as exc:
+        except (httpx.TransportError, asyncio.IncompleteReadError) as exc:
             status = "interrupted" if entry.request.operation != "video" else "failed"
             await self._emit(entry, self._event(entry, status, error=str(exc)))
         except Exception as exc:
-            status = "interrupted" if entry.request.operation != "video" and entry.completed_events else "failed"
-            await self._emit(entry, self._event(entry, status, error=str(exc)))
+            # HTTP status errors and local finalization failures are failed
+            # generations; only transport interruption is marked interrupted.
+            await self._emit(entry, self._event(entry, "failed", error=str(exc)))
         finally:
             if entry.request.operation != "video" and (
                 entry.completed_events or entry.status not in TERMINAL_GENERATION_STATES
@@ -1002,10 +1023,24 @@ class GenerationQueue:
             client = getattr(provider, "client", None)
             download = getattr(client, "download_image", None)
             if download is not None:
-                result = await download(data["url"], destination)
-                downloaded = Path(result) if result is not None else destination
-                if downloaded != destination and downloaded.is_file():
-                    os.replace(downloaded, destination)
+                try:
+                    result = await download(data["url"], destination)
+                    downloaded = Path(result) if result is not None else destination
+                    if downloaded != destination and downloaded.is_file():
+                        os.replace(downloaded, destination)
+                except httpx.HTTPStatusError as exc:
+                    status = (
+                        "output_unavailable"
+                        if exc.response.status_code in {404, 410}
+                        else "failed"
+                    )
+                    await self._emit(entry, self._event(entry, status, error=str(exc)))
+                    return
+                except FileNotFoundError as exc:
+                    await self._emit(
+                        entry, self._event(entry, "output_unavailable", error=str(exc))
+                    )
+                    return
         if destination.is_file():
             entry.output_paths.append(destination)
             metadata = self._media_metadata(destination)

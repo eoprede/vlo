@@ -111,20 +111,20 @@ def _queue_status(provider) -> dict[str, object] | None:
 
 
 async def _queue_event_stream(provider, generation_id: str, events: asyncio.Queue) -> AsyncIterator[str]:
-    terminal = {
-        "succeeded",
-        "failed",
-        "cancelled",
-        "expired",
-        "output_unavailable",
-        "interrupted",
-    }
+    from services.radiance.jobs import TERMINAL_GENERATION_STATES, normalize_generation_status
+
     finished = False
     try:
         while True:
             event = await events.get()
-            finished = event.status in terminal
-            yield f"event: {event.event}\ndata: {json.dumps(event.to_dict(), separators=(',', ':'))}\n\n"
+            status = normalize_generation_status(event.status)
+            finished = status in TERMINAL_GENERATION_STATES
+            event_name = event.event if status == event.status else status
+            payload = event.to_dict()
+            payload["status"] = status
+            payload["event"] = event_name
+            payload["type"] = event_name
+            yield f"event: {event_name}\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n"
             if finished:
                 return
     finally:

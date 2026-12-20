@@ -617,3 +617,110 @@ def test_interrupt_unfinished_without_event_loop_releases_active_entry(tmp_path:
 
     assert queue.get_job(generation_id)["status"] == "interrupted"
     assert queue.snapshot().active_count == 0
+
+
+@pytest.mark.anyio
+async def test_shutdown_late_completion_remains_interrupted_and_preserves_image(
+    tmp_path: Path,
+) -> None:
+    from services.radiance.jobs import GenerationQueue
+
+    class LateCompletionProvider(_FakeProvider):
+        async def generate(self, request, **kwargs):
+            generation_id = kwargs.get("generation_id", "generation")
+            on_event = kwargs.get("on_event")
+            self.requests.append((request, generation_id))
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                event = _event(
+                    generation_id,
+                    "completed",
+                    data={"b64_json": base64.b64encode(b"late image").decode()},
+                )
+                if on_event is not None:
+                    await on_event(event)
+                return [event]
+            return []
+
+    provider = LateCompletionProvider()
+    queue = GenerationQueue(provider, output_dir=tmp_path, poll_interval=0)  # type: ignore[arg-type]
+    generation_id = queue.enqueue(_request("image"))
+    await asyncio.sleep(0)
+    queue.interrupt_unfinished()
+    await _wait_for_queue(queue)
+
+    assert queue.get_job(generation_id)["status"] == "interrupted"
+    assert (tmp_path / f"{generation_id}.png").read_bytes() == b"late image"
+    await queue.aclose()
+
+
+@pytest.mark.anyio
+async def test_queue_event_stream_treats_terminal_aliases_as_finished() -> None:
+    from routers.radiance import _queue_event_stream
+
+    events: asyncio.Queue = asyncio.Queue()
+    await events.put(_event("generation", "error"))
+
+    class Provider:
+        cancelled = False
+
+        async def cancel(self, _generation_id: str) -> None:
+            self.cancelled = True
+
+    provider = Provider()
+
+    async def collect() -> list[str]:
+        return [chunk async for chunk in _queue_event_stream(provider, "generation", events)]
+
+    chunks = await asyncio.wait_for(collect(), timeout=1)
+
+    assert len(chunks) == 1
+    payload = json.loads(chunks[0].split("data: ", 1)[1])
+    assert payload["status"] == "failed"
+    assert provider.cancelled is False
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("error_kind", "expected"),
+    [
+        ("404", "output_unavailable"),
+        ("410", "output_unavailable"),
+        ("500", "failed"),
+        ("transport", "interrupted"),
+    ],
+)
+async def test_image_download_errors_have_explicit_terminal_states(
+    error_kind: str, expected: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import config
+    from services.radiance.client import RadianceClient
+    from services.radiance.provider import RadianceProvider
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(
+                200, json={"data": [{"id": "model", "capabilities": {"parameters": {}}}]}
+            )
+        if request.url.path == "/v1/images/generations":
+            return httpx.Response(200, json={"data": [{"url": "/completed.png"}]})
+        assert request.url.path == "/completed.png"
+        if error_kind == "transport":
+            raise httpx.RemoteProtocolError("stream lost", request=request)
+        return httpx.Response(int(error_kind))
+
+    monkeypatch.setattr(config, "RUNTIME_ROOT", tmp_path)
+    async with RadianceClient(
+        "http://radiance.test",
+        http_client=httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="http://radiance.test"
+        ),
+    ) as client:
+        provider = RadianceProvider(client=client)
+        generation_id = provider.enqueue(_request())
+        await asyncio.wait_for(provider.generation_queue.wait(), timeout=2)
+        job = provider.get_job(generation_id)
+
+    assert job["status"] == expected
+    assert list((tmp_path / "radiance" / "outputs").glob("*.png")) == []
