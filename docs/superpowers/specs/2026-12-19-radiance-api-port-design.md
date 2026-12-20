@@ -51,6 +51,8 @@ The intended user flow is:
 - The current Qwen Image 2.1 plugin declares reference-picture editing and inpainting support. The deployed model's advertised capabilities must still be validated before exposing edit controls.
 - Current Radiance video jobs are retained in memory with TTL and count limits; continuous live video-frame streaming is not guaranteed by the current API.
 - Current image generation uses a streaming HTTP request without a persistent job ID. Radiance requests cancellation when the client connection closes, but interrupted image generation cannot be resumed after a VLO restart.
+- Deployed Radiance model cards may expose capability flags and limits without a `parameters` mapping; VLO must normalize them into the capability manifest or use an explicit adapter fallback with regression coverage.
+- Live acceptance must use current model IDs `qwen-image` / `qwen-image-2.1-iq8r` rather than `qwen-image-2.1-fp8`, asynchronous model preload/poll when admin access is available, cancellation wait for running videos, and long-running video timeouts; text reasoning must be handled or effort configured.
 - Existing VLO generation code contains ComfyUI-specific frontend and backend contracts, so a backend-only substitution is insufficient.
 - Radiance's admin model-load endpoint requires loopback access or a valid API key; VLO uses it only when available and authorized.
 
@@ -151,7 +153,7 @@ Legacy ComfyUI video assets are imported as ordinary video assets and do not req
 
 ## Validation
 
-Standalone scripts validate the actual API without relying on VLO or an interactive development session. They save exact request metadata, responses, job status, errors, and downloaded media, and tolerate model loading and swapping. An opt-in integration suite uses `RADIANCE_URL` for actual image generation/editing, SSE streaming, multipart references, cancellation, cold-model initialization, model swaps, and video progress/download. Expensive video tests are separately gated by `RADIANCE_LIVE_VIDEO=1` and are not required in ordinary CI.
+Standalone scripts validate the actual API without relying on VLO or an interactive development session. They save exact request metadata, responses, job status, errors, and downloaded media, and tolerate model loading and swapping. An opt-in integration suite uses `RADIANCE_URL` for actual image generation/editing, SSE streaming, multipart references, cancellation, cold-model initialization, model swaps, and video progress/download. Expensive video tests are separately gated by `RADIANCE_LIVE_VIDEO=1` and are not required in ordinary CI. Live acceptance uses `qwen-image` / `qwen-image-2.1-iq8r` and `minimax-h3-ref2va`, asynchronous preload/poll when admin access is available, cancellation wait for running videos, and long-running video timeouts; text reasoning is handled or effort configured.
 
 Additional validation covers:
 
