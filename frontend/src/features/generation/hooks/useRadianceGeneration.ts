@@ -314,14 +314,12 @@ function jobFromUnknown(
     source.updated_at ?? source.updatedAt,
     existing?.updatedAt ?? now,
   );
-  const hasExplicitOperation =
-    typeof source.operation === "string" || existing?.operation !== undefined;
   const operation = normalizeOperation(
-    source.operation ?? existing?.operation ?? operationFromEvent(source, fallbackOperation),
+    source.operation ?? operationFromEvent(source, existing?.operation ?? fallbackOperation),
   );
   const shouldCollectOutputs = status !== "partial" && (
     status === "succeeded" ||
-    (status === "completed" && (!hasExplicitOperation || operation !== "video")) ||
+    (status === "completed" && operation !== "video") ||
     hasFinalizedOutputMetadata(source)
   );
   const outputs = [

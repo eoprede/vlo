@@ -699,4 +699,83 @@ describe("useRadianceGeneration", () => {
         ?.outputs[0]?.url,
     ).toMatch(/\.png$/);
   });
+
+  it("collects operation-less completed image events after a video-classified job", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    act(() => result.current.setOperation("video"));
+
+    act(() =>
+      socket.emit({
+        type: "radiance_event",
+        data: {
+          generation_id: "generation-image-after-video",
+          status: "running",
+          data: {},
+        },
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        result.current.jobs.find(
+          (candidate) => candidate.generationId === "generation-image-after-video",
+        )?.operation,
+      ).toBe("video");
+    });
+
+    act(() =>
+      socket.emit({
+        type: "radiance_event",
+        data: {
+          generation_id: "generation-image-after-video",
+          status: "completed",
+          event: "image_generation.completed",
+          data: { url: "http://192.168.1.110:8000/v1/images/final.png" },
+        },
+      }),
+    );
+
+    await waitFor(() => {
+      expect(
+        result.current.jobs.find(
+          (candidate) => candidate.generationId === "generation-image-after-video",
+        )?.outputs,
+      ).toHaveLength(1);
+    });
+    expect(
+      result.current.jobs.find(
+        (candidate) => candidate.generationId === "generation-image-after-video",
+      )?.outputs[0]?.url,
+    ).toMatch(/\.png$/);
+  });
+
+  it("waits for finalized video outputs from operation-less completed events", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+
+    act(() =>
+      socket.emit({
+        type: "radiance_event",
+        data: {
+          generation_id: "generation-video-event",
+          status: "completed",
+          event: "video_generation.completed",
+          data: { url: "http://192.168.1.110:8000/v1/videos/final.mp4" },
+        },
+      }),
+    );
+
+    await waitFor(() => {
+      expect(
+        result.current.jobs.some(
+          (candidate) => candidate.generationId === "generation-video-event",
+        ),
+      ).toBe(true);
+    });
+    const job = result.current.jobs.find(
+      (candidate) => candidate.generationId === "generation-video-event",
+    );
+    expect(job?.operation).toBe("video");
+    expect(job?.outputs).toEqual([]);
+  });
 });
