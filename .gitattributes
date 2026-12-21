@@ -243,6 +243,8 @@
 /frontend/src/features/generation/radiance/types.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/index.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/capabilities.ts extension-surface=adapter
+/frontend/src/features/generation/radiance/readiness.ts extension-surface=adapter
+/frontend/src/features/generation/radiance/submission.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/session.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/regenerator.ts extension-surface=adapter
 /backend/routers/radiance.py extension-surface=adapter

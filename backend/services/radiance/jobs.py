@@ -940,18 +940,35 @@ class GenerationQueue:
                 entry.completed_events or entry.status not in TERMINAL_GENERATION_STATES
             ):
                 await self._finish_image(entry)
-            elif entry.status not in TERMINAL_GENERATION_STATES:
-                if entry.request.operation == "video" and entry.status == "completed":
-                    await self._download_video(entry)
-                else:
+            elif (
+                entry.request.operation == "video"
+                and entry.status in {"completed", "succeeded"}
+                and not entry.output_paths
+            ):
+                # A provider can report succeeded before the queue has a
+                # downloadable file. Finalize that state exactly once instead
+                # of allowing the terminal-state early return to skip it.
+                if entry.job_id is None:
                     await self._emit(
                         entry,
                         self._event(
                             entry,
-                            "failed",
-                            error=entry.error or "Generation ended without a terminal result",
+                            "output_unavailable",
+                            error="Radiance video completed without a job ID",
                         ),
+                        allow_terminal=True,
                     )
+                else:
+                    await self._download_video(entry)
+            elif entry.status not in TERMINAL_GENERATION_STATES:
+                await self._emit(
+                    entry,
+                    self._event(
+                        entry,
+                        "failed",
+                        error=entry.error or "Generation ended without a terminal result",
+                    ),
+                )
             self._finalize_entry(entry)
 
     async def _continue_video(
@@ -1399,18 +1416,33 @@ class GenerationQueue:
                 path = item.get("path")
                 if isinstance(path, str):
                     candidates.append(Path(path))
-        if self.output_dir is not None:
-            candidates.append(self.output_dir / entry.manifest.generation_id / filename)
-            candidates.append(self.output_dir / filename)
+        output_dir = self.output_dir
+        if output_dir is None:
+            from config import RUNTIME_ROOT
+
+            output_dir = RUNTIME_ROOT / "radiance" / "outputs"
+        try:
+            output_root = output_dir.resolve()
+        except OSError:
+            return None
+        candidates.append(output_dir / entry.manifest.generation_id / filename)
+        candidates.append(output_dir / filename)
         for candidate in candidates:
             if candidate.name != filename:
                 continue
             try:
+                if candidate.is_symlink():
+                    continue
                 resolved = candidate.resolve()
             except OSError:
                 continue
-            if resolved.is_file():
-                return resolved
+            if resolved.is_symlink() or not resolved.is_file():
+                continue
+            # Manifest metadata is persisted, but it is not an authorization
+            # to serve an arbitrary path on the host filesystem.
+            if not resolved.is_relative_to(output_root):
+                continue
+            return resolved
         return None
 
     def get_manifest(self, generation_id: str) -> GenerationManifest | None:

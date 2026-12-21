@@ -4,6 +4,9 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Asset } from "../../../../types/Asset";
 import type { GenerationDeliveryWebSocket } from "../../services/GenerationDeliveryWebSocket";
+import { generationSubmissionContributors } from "../../services/generationSubmissionContributors";
+import { ExtensionGenerationSubmissionContributorRegistry } from "../../../extensions/generation/ExtensionGenerationSubmissionContributors";
+import type { ExtensionApiScope, ExtensionResource } from "../../../extensions/types";
 import {
   canRegenerateRadianceAsset,
   regenerateRadianceAsset,
@@ -206,6 +209,10 @@ afterEach(() => {
 
 describe("useRadianceGeneration", () => {
   it("builds requests from capabilities with explicit values and ordered asset IDs", async () => {
+    mocks.getCapabilities.mockImplementation(async (model: string) => ({
+      ...manifest(model),
+      capabilities: { videoGeneration: true },
+    }));
     const socket = makeSocket();
     const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
 
@@ -240,6 +247,93 @@ describe("useRadianceGeneration", () => {
     });
     expect(JSON.stringify(request.references)).not.toContain("blob:");
     expect(JSON.stringify(request.references)).not.toContain("/assets/");
+  });
+
+  it("applies native submission contributions to the request", async () => {
+    const unregister = generationSubmissionContributors.register({
+      id: "test-native-policy",
+      contribute: () => [
+        {
+          kind: "set-widget" as const,
+          target: { nodeId: "seed", widget: "seed" },
+          value: 7,
+        },
+      ],
+    });
+    try {
+      const socket = makeSocket();
+      const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+      await waitFor(() => expect(result.current.manifest?.model).toBe("model-a"));
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      await act(async () => {
+        await result.current.generate();
+      });
+
+      expect(mocks.generate).toHaveBeenCalledTimes(1);
+      const request = mocks.generate.mock.calls[0][0];
+      expect(request.parameters).toMatchObject({ seed: 7 });
+      expect(request.overriddenParameters).toMatchObject({ seed: 7 });
+    } finally {
+      unregister();
+    }
+  });
+
+  it("applies SDK-registered contributions through native generation", async () => {
+    const scope: ExtensionApiScope = {
+      extension: { id: "example.sdk-policy", version: "1.0.0" },
+      signal: new AbortController().signal,
+      own: <TResource extends ExtensionResource>(resource: TResource) => resource,
+      report: vi.fn(),
+    };
+    const registration = new ExtensionGenerationSubmissionContributorRegistry()
+      .bind(scope)({
+        id: "policy",
+        apiVersion: 1,
+        contribute: () => [
+          {
+            kind: "set-widget",
+            target: { nodeId: "seed", widget: "seed" },
+            value: 8,
+          },
+        ],
+      });
+    try {
+      const socket = makeSocket();
+      const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+      await waitFor(() => expect(result.current.manifest?.model).toBe("model-a"));
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      await act(async () => {
+        await result.current.generate();
+      });
+
+      expect(mocks.generate).toHaveBeenCalledTimes(1);
+      const request = mocks.generate.mock.calls[0][0];
+      expect(request.parameters).toMatchObject({ seed: 8 });
+      expect(request.overriddenParameters).toMatchObject({ seed: 8 });
+    } finally {
+      registration.dispose();
+    }
+  });
+
+  it("does not submit while the selected model is unavailable", async () => {
+    mocks.getCapabilities.mockResolvedValue({
+      ...manifest("model-a"),
+      model_load: { status: "unavailable" },
+    });
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    await waitFor(() =>
+      expect(result.current.manifest?.model_load?.status).toBe("unavailable"),
+    );
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    await act(async () => {
+      await result.current.generate();
+    });
+
+    expect(mocks.generate).not.toHaveBeenCalled();
   });
 
   it("shows capability-unavailable state and refreshes with model initialization", async () => {

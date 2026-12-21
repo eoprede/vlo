@@ -11,8 +11,29 @@ import type {
 import type { WorkflowSection } from "../services/workflowRules";
 import type { WidgetValueType } from "../types";
 import { isCoreParameter, isMediaParameter } from "./capabilities";
-import type { RadianceGenerationController, RadianceReferenceInput } from "./types";
+import type {
+  RadianceGenerationController,
+  RadianceParameterDefinition,
+  RadianceReferenceInput,
+} from "./types";
 import { addLocalAsset } from "../../userAssets";
+import { getRadianceGenerationReadiness } from "./readiness";
+
+export type RadianceSessionController = Pick<
+  RadianceGenerationController,
+  | "selectedModel"
+  | "backendInstanceId"
+  | "operation"
+  | "prompt"
+  | "parameters"
+  | "references"
+  | "manifest"
+  | "isLoading"
+  | "isRefreshing"
+  | "error"
+  | "isGenerating"
+  | "queue"
+>;
 
 function sessionJsonValue(value: unknown): GenerationSessionJsonValue {
   try {
@@ -21,8 +42,6 @@ function sessionJsonValue(value: unknown): GenerationSessionJsonValue {
     return null;
   }
 }
-
-const EMPTY_NODES: readonly GenerationNodeSnapshot[] = [];
 
 function widgetValueType(dataType: string): WidgetValueType {
   if (dataType === "boolean") return "boolean";
@@ -66,7 +85,7 @@ function createPromptInput(prompt: string): GenerationInputSnapshot {
 }
 
 function createReferenceInputs(
-  controller: RadianceGenerationController,
+  controller: RadianceSessionController,
   assets: readonly Asset[],
 ): GenerationInputSnapshot[] {
   return controller.references.flatMap((reference, index) => {
@@ -110,7 +129,7 @@ function createReferenceInputs(
 }
 
 function createEditableWidgets(
-  controller: RadianceGenerationController,
+  controller: RadianceSessionController,
 ): GenerationEditableWidgetSnapshot[] {
   return (controller.manifest?.parameters ?? [])
     .filter((parameter) => !isCoreParameter(parameter) && !isMediaParameter(parameter))
@@ -130,22 +149,145 @@ function createEditableWidgets(
     }));
 }
 
+function parameterSessionValue(
+  controller: RadianceSessionController,
+  parameter: RadianceParameterDefinition,
+): GenerationSessionJsonValue {
+  return sessionJsonValue(
+    Object.prototype.hasOwnProperty.call(controller.parameters, parameter.name)
+      ? controller.parameters[parameter.name]
+      : parameter.default ?? null,
+  );
+}
+
+export function radianceReferenceNodeId(
+  reference: RadianceReferenceInput,
+  index: number,
+): string {
+  return `reference:${reference.assetId}:${reference.mediaKind}:${index}`;
+}
+
+function createRadianceNodes(
+  controller: RadianceSessionController,
+): readonly GenerationNodeSnapshot[] {
+  const nodes: GenerationNodeSnapshot[] = [];
+  if (controller.manifest) {
+    nodes.push({
+      id: "prompt",
+      classType: "RadiancePrompt",
+      title: "Prompt",
+      mode: 0,
+      widgets: [
+        {
+          nodeId: "prompt",
+          param: "prompt",
+          valueType: "string",
+          value: controller.prompt,
+          defaultValue: "",
+          options: null,
+          min: null,
+          max: null,
+          step: null,
+          linked: false,
+          controlAfterGenerate: false,
+        },
+      ],
+    });
+    for (const parameter of controller.manifest.parameters) {
+      const names = [
+        parameter.name,
+        parameter.api_field,
+      ].filter((name): name is string => typeof name === "string" && name.length > 0);
+      nodes.push({
+        id: parameter.name,
+        classType: "RadianceParameter",
+        title: parameter.name,
+        mode: 0,
+        widgets: [...new Set(names)].map((name) => ({
+          nodeId: parameter.name,
+          param: name,
+          valueType: widgetValueType(parameter.data_type),
+          value: parameterSessionValue(controller, parameter),
+          defaultValue: sessionJsonValue(parameter.default ?? null),
+          options: primitiveChoices(parameter.choices),
+          min: parameter.minimum ?? null,
+          max: parameter.maximum ?? null,
+          step: null,
+          linked: false,
+          controlAfterGenerate: false,
+        })),
+      });
+    }
+  }
+  controller.references.forEach((reference, index) => {
+    nodes.push({
+      id: radianceReferenceNodeId(reference, index),
+      classType: "RadianceReference",
+      title: `${reference.mediaKind}:${reference.assetId}`,
+      mode: 0,
+      widgets: [],
+    });
+  });
+  return nodes;
+}
+
+// Publications are rendered repeatedly; keep catalogue identity stable when
+// only input values change so the session service does not republish needlessly.
+const RADIANCE_NODE_CACHE = new Map<
+  string,
+  readonly GenerationNodeSnapshot[]
+>();
+
+function cachedRadianceNodes(
+  controller: RadianceSessionController,
+): readonly GenerationNodeSnapshot[] {
+  const nodes = createRadianceNodes(controller);
+  const key = JSON.stringify(nodes);
+  const cached = RADIANCE_NODE_CACHE.get(key);
+  if (cached) return cached;
+  if (RADIANCE_NODE_CACHE.size >= 32) RADIANCE_NODE_CACHE.clear();
+  RADIANCE_NODE_CACHE.set(key, nodes);
+  return nodes;
+}
+
+/** Value-free identity of the model-bound workflow catalogue. */
+export function radianceSessionFingerprint(
+  controller: RadianceSessionController,
+): string {
+  return JSON.stringify(
+    sessionJsonValue({
+      model: controller.selectedModel,
+      operation: controller.operation,
+      schemaVersion: controller.manifest?.schema_version ?? null,
+      capabilities: controller.manifest?.capabilities ?? {},
+      parameters: (controller.manifest?.parameters ?? []).map((parameter) => ({
+        name: parameter.name,
+        apiField: parameter.api_field ?? null,
+        dataType: parameter.data_type,
+        required: parameter.required === true,
+        nullable: parameter.nullable === true,
+        advanced: parameter.advanced === true,
+        dependsOn: [...(parameter.depends_on ?? [])],
+        choices: parameter.choices ?? null,
+        minimum: parameter.minimum ?? null,
+        maximum: parameter.maximum ?? null,
+      })),
+    }),
+  ) ?? "null";
+}
+
 export function createRadianceSessionPublication(
-  controller: RadianceGenerationController,
+  controller: RadianceSessionController,
   assets: readonly Asset[],
   sections: readonly WorkflowSection[] = [],
 ): GenerationSessionPublication {
+  const readiness = getRadianceGenerationReadiness(controller);
   return {
     sourceId: controller.selectedModel || null,
     instanceId: controller.backendInstanceId,
-    fingerprint: JSON.stringify({
-      model: controller.selectedModel,
-      operation: controller.operation,
-      parameters: controller.parameters,
-      references: controller.references,
-    }),
+    fingerprint: radianceSessionFingerprint(controller),
     mode: "temporary",
-    nodes: EMPTY_NODES,
+    nodes: cachedRadianceNodes(controller),
     inputs: [
       createPromptInput(controller.prompt),
       ...createReferenceInputs(controller, assets),
@@ -154,13 +296,13 @@ export function createRadianceSessionPublication(
     ...(sections.length > 0 ? { sections } : {}),
     readiness: {
       isLoading: controller.isLoading || controller.isRefreshing,
-      isReady: Boolean(controller.manifest),
+      isReady: readiness.isReady,
       hasError: Boolean(controller.error),
     },
     submission: {
       isBusy: controller.isGenerating,
       queuedCount: controller.queue.activeCount + controller.queue.pendingCount,
-      canSubmit: Boolean(controller.manifest && !controller.isGenerating),
+      canSubmit: readiness.canSubmit,
     },
   };
 }

@@ -8,6 +8,7 @@ import type {
   GenerationDeliveryManifest,
   GenerationDeliveryMessage,
 } from "../services/generationDeliveryApi";
+import { generationSubmissionContributors } from "../services/generationSubmissionContributors";
 import {
   generateRadiance,
   getRadianceCapabilities,
@@ -34,6 +35,11 @@ import type {
   RadianceReferenceInput,
 } from "../radiance/types";
 import { filterReferencesForOperation } from "../radiance/capabilities";
+import { getRadianceGenerationReadiness } from "../radiance/readiness";
+import {
+  applyRadianceSubmissionContributions,
+  createRadianceSubmissionSession,
+} from "../radiance/submission";
 import {
   registerRadianceRegenerationHandler,
   radianceManifestForAsset,
@@ -947,13 +953,61 @@ export function useRadianceGeneration(
       setError("Capabilities are unavailable for the selected model");
       return null;
     }
+    const readiness = getRadianceGenerationReadiness({
+      selectedModel: model,
+      manifest: currentManifest,
+      operation,
+      isLoading,
+      isRefreshing,
+      isGenerating,
+    });
+    if (!readiness.canSubmit || !readiness.manifest) {
+      setError("Radiance generation is not ready for the selected model");
+      return null;
+    }
+    const activeManifest = readiness.manifest;
     setIsGenerating(true);
     setError(null);
     try {
-      const submittedReferences = filterReferencesForOperation(
-        currentManifest,
+      const submissionController = {
+        selectedModel: model,
+        backendInstanceId: backendInstanceIdRef.current,
         operation,
+        prompt,
+        parameters,
+        overriddenParameters,
         references,
+        manifest: activeManifest,
+        isLoading,
+        isRefreshing,
+        error,
+        isGenerating,
+        queue,
+      };
+      const submissionSession = createRadianceSubmissionSession(
+        submissionController,
+        assets,
+      );
+      const contributedEffects = generationSubmissionContributors.collect(
+        submissionSession,
+        {
+          sourceId: model || null,
+          instanceId: backendInstanceIdRef.current,
+          fingerprint: submissionSession.workflow.fingerprint,
+        },
+      );
+      const submission = applyRadianceSubmissionContributions(
+        submissionController,
+        contributedEffects,
+      );
+      if (submission.error) {
+        setError(submission.error);
+        return null;
+      }
+      const submittedReferences = filterReferencesForOperation(
+        activeManifest,
+        operation,
+        submission.references,
       );
       // Browser-only assets are uploaded under their VLO IDs. Disk-backed
       // assets remain ID-only requests so the backend performs resolution and
@@ -977,15 +1031,15 @@ export function useRadianceGeneration(
       const generationId = globalThis.crypto.randomUUID();
       const response = await generateRadiance({
         model,
-        prompt,
+        prompt: submission.prompt,
         operation,
-        parameters: mapParameters(parameters),
+        parameters: mapParameters(submission.parameters),
         references: submittedReferences,
         projectId,
         generationId,
         clientSubmissionId: globalThis.crypto.randomUUID(),
-        overriddenParameters: mapParameters(overriddenParameters),
-        capabilityManifestVersion: currentManifest.schema_version,
+        overriddenParameters: mapParameters(submission.overriddenParameters),
+        capabilityManifestVersion: activeManifest.schema_version,
       });
       const responseInstance = response.instance_id ?? response.instanceId;
       if (responseInstance) updateBackendInstance(responseInstance);
@@ -1008,7 +1062,7 @@ export function useRadianceGeneration(
     } finally {
       setIsGenerating(false);
     }
-  }, [applyEvent, assets, manifest, operation, overriddenParameters, parameters, projectId, prompt, references, updateBackendInstance]);
+  }, [applyEvent, assets, error, isGenerating, isLoading, isRefreshing, manifest, operation, overriddenParameters, parameters, projectId, prompt, queue, references, updateBackendInstance]);
 
   const cancel = useCallback(async (generationId: string) => {
     try {

@@ -538,6 +538,28 @@ describe("RadianceGenerationPanel", () => {
     }
   });
 
+  it("clears a boolean control to an omitted value distinct from false", () => {
+    const setParameter = vi.fn();
+    const clearParameter = vi.fn();
+    render(
+      <RadianceGenerationPanel
+        controller={makeController({
+          setParameter,
+          clearParameter,
+          parameters: { enabled: false },
+          manifest: capabilityManifest([
+            parameter("enabled", "boolean"),
+          ]),
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("switch", { name: "Enabled" }));
+    expect(setParameter).toHaveBeenCalledWith("enabled", true);
+    fireEvent.click(screen.getByRole("button", { name: "Clear Enabled" }));
+    expect(clearParameter).toHaveBeenCalledWith("enabled");
+  });
+
   it("offers an explicit null action for nullable scalar controls", () => {
     const setParameter = vi.fn();
     render(

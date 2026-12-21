@@ -1,6 +1,6 @@
 # Generated from backend/pyproject.toml by scripts/sync-backend-requirements.py.
 # Keep this file in sync with backend/pyproject.toml.
-fastapi
+fastapi==0.168.3
 uvicorn[standard]
 python-multipart
 pydantic

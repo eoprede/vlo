@@ -315,7 +315,7 @@ class RadianceProvider:
                         "status_code": status_code,
                     },
                 )
-            if status_code == 404:
+            if status_code in {404, 405, 501}:
                 return self._record_model_load(
                     model,
                     {

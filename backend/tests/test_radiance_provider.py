@@ -224,6 +224,25 @@ async def test_capability_refresh_is_separate_from_cold_model_initialization() -
     assert model_requests == 2
 
 
+@pytest.mark.anyio
+async def test_unsupported_admin_load_returns_capabilities_with_unavailable_status() -> None:
+    from services.radiance.provider import RadianceProvider
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=_manifest_payload())
+        assert request.url.path == "/admin/models/model/load"
+        return httpx.Response(405)
+
+    async with _client(handler) as client:
+        provider = RadianceProvider(client=client)
+        manifest = await provider.refresh_capabilities("model", load_model=True)
+
+    assert manifest.model == "model"
+    assert provider.last_model_load["model"]["status"] == "unavailable"
+    assert provider.last_model_load["model"]["status_code"] == 405
+
+
 def test_image_event_normalization_preserves_provider_payload() -> None:
     from services.radiance.provider import normalize_image_event
 

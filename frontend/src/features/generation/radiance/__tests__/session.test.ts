@@ -2,6 +2,7 @@ import { waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Asset } from "../../../../types/Asset";
 import type { RadianceGenerationController } from "../types";
+import { generationSessionService } from "../../services/GenerationSessionService";
 import {
   commitRadianceSession,
   createRadianceSessionPublication,
@@ -206,5 +207,66 @@ describe("Radiance session contract", () => {
     expect(
       publication.inputs.find((input) => input.id !== "prompt")?.media?.[0]?.options,
     ).toEqual({ audio: true });
+  });
+
+  it("does not bump workflow revision for value or reference edits", () => {
+    const modelManifest = {
+      model: "model-a",
+      schema_version: 1,
+      capabilities: {},
+      parameters: [
+        {
+          name: "seed",
+          data_type: "integer",
+          required: false,
+          advanced: false,
+          depends_on: [],
+        },
+      ],
+    } as const;
+    const initial = makeController({ manifest: modelManifest });
+    const unmount = generationSessionService.mount({
+      commit: () => undefined,
+      resolveAsset: () => null,
+    });
+    try {
+      generationSessionService.publish(
+        createRadianceSessionPublication(initial, []),
+      );
+      const workflowRevision =
+        generationSessionService.getSnapshot()?.workflow.revision;
+      const edited = makeController({
+        manifest: modelManifest,
+        parameters: { seed: 9 },
+        references: [{ assetId: "a", mediaKind: "reference" }],
+      });
+
+      generationSessionService.publish(
+        createRadianceSessionPublication(edited, [makeAsset("a")]),
+      );
+
+      expect(
+        generationSessionService.getSnapshot()?.workflow.revision,
+      ).toBe(workflowRevision);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("marks an unavailable model as not ready or submittable", () => {
+    const controller = makeController({
+      manifest: {
+        model: "model-a",
+        schema_version: 1,
+        capabilities: {},
+        parameters: [],
+        model_load: { status: "unavailable" },
+      },
+    });
+
+    const publication = createRadianceSessionPublication(controller, []);
+
+    expect(publication.readiness.isReady).toBe(false);
+    expect(publication.submission.canSubmit).toBe(false);
   });
 });

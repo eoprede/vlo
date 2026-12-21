@@ -169,10 +169,10 @@ give vlo the `/mnt/...` path to the same checkout. See
 
 ### Manual install (development)
 
-Prerequisites for the manual path: git, Python 3.10 or newer, and Node.js
+Prerequisites for the manual path: git, Python 3.11 or newer, and Node.js
 20.19+ or 22.13+ (includes npm).
 
-It is recommended to set up a Python virtual environment (`venv`) before installing dependencies and to run all commands within that environment. Use Python 3.10 or newer.
+It is recommended to set up a Python virtual environment (`venv`) before installing dependencies and to run all commands within that environment. Use Python 3.11 or newer.
 
 Linux / macOS:
 

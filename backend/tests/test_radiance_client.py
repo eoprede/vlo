@@ -52,6 +52,20 @@ def _client(handler) -> RadianceClient:
 
 
 @pytest.mark.anyio
+async def test_injected_http_client_remains_open_when_radiance_client_closes() -> None:
+    http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+        base_url="http://radiance.test",
+    )
+    client = RadianceClient("http://radiance.test", http_client=http_client)
+
+    await client.aclose()
+
+    assert not http_client.is_closed
+    await http_client.aclose()
+
+
+@pytest.mark.anyio
 async def test_models_and_capabilities_use_the_existing_manifest_contract() -> None:
     async with _client(lambda request: httpx.Response(200, json=_models_payload())) as client:
         models = await client.list_models()

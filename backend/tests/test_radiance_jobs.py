@@ -69,6 +69,7 @@ class _FakeProvider:
         error: Exception | None = None,
         download_error: Exception | None = None,
         block: bool = False,
+        video_status: str = "queued",
     ) -> None:
         from services.radiance.requests import RadianceVideoJob
 
@@ -77,6 +78,7 @@ class _FakeProvider:
         self.image_events = image_events or []
         self.error = error
         self.block = block
+        self.video_status = video_status
         self.requests: list[tuple[RadianceGenerationRequest, str]] = []
         self.cancelled: list[str] = []
         self._video_job_type = RadianceVideoJob
@@ -95,7 +97,7 @@ class _FakeProvider:
         if self.block:
             await asyncio.Event().wait()
         if request.operation == "video":
-            event = _event(generation_id, "queued", job_id="video-1")
+            event = _event(generation_id, self.video_status, job_id="video-1")
             if on_event is not None:
                 await on_event(event)
             return [event]
@@ -208,6 +210,57 @@ async def test_missing_completed_video_output_is_output_unavailable(tmp_path: Pa
 
     assert queue.get_job(generation_id)["status"] == "output_unavailable"
     assert provider.client.polls == 1
+
+
+@pytest.mark.anyio
+async def test_provider_succeeded_video_is_downloaded_before_success(tmp_path: Path) -> None:
+    from services.radiance.jobs import GenerationQueue
+
+    provider = _FakeProvider(video_status="succeeded")
+    queue = GenerationQueue(provider, output_dir=tmp_path, poll_interval=0)  # type: ignore[arg-type]
+    generation_id = queue.enqueue(_request("video"))
+    await _wait_for_queue(queue)
+
+    assert queue.get_job(generation_id)["status"] == "succeeded"
+    assert len(provider.client.downloads) == 1
+    assert (tmp_path / generation_id / f"{generation_id}.mp4").is_file()
+
+
+@pytest.mark.anyio
+async def test_provider_succeeded_video_without_content_is_output_unavailable(tmp_path: Path) -> None:
+    from services.radiance.jobs import GenerationQueue
+
+    error = httpx.HTTPStatusError(
+        "expired",
+        request=httpx.Request("GET", "http://radiance.test/content"),
+        response=httpx.Response(404),
+    )
+    provider = _FakeProvider(video_status="succeeded", download_error=error)
+    queue = GenerationQueue(provider, output_dir=tmp_path, poll_interval=0)  # type: ignore[arg-type]
+    generation_id = queue.enqueue(_request("video"))
+    await _wait_for_queue(queue)
+
+    assert queue.get_job(generation_id)["status"] == "output_unavailable"
+    assert len(provider.client.downloads) == 1
+
+
+@pytest.mark.anyio
+async def test_output_path_rejects_files_outside_the_output_root(tmp_path: Path) -> None:
+    from services.radiance.jobs import GenerationQueue
+
+    provider = _FakeProvider(video_status="failed")
+    output_dir = tmp_path / "outputs"
+    queue = GenerationQueue(provider, output_dir=output_dir, poll_interval=0)  # type: ignore[arg-type]
+    generation_id = queue.enqueue(_request("video"))
+    await _wait_for_queue(queue)
+    external = tmp_path / "outside" / "external.mp4"
+    external.parent.mkdir()
+    external.write_bytes(b"outside")
+    manifest = queue.get_manifest(generation_id)
+    assert manifest is not None
+    manifest.media_metadata = {"path": str(external), "filename": external.name}
+
+    assert queue.get_output_path(generation_id, external.name) is None
 
 
 @pytest.mark.anyio

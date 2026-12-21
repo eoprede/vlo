@@ -76,7 +76,8 @@ class RadianceClient:
         await self.aclose()
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        if self._owns_client:
+            await self._client.aclose()
 
     @staticmethod
     def _response_mapping(response: httpx.Response) -> dict[str, object]:

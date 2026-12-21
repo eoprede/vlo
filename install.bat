@@ -274,9 +274,9 @@ set "UV_PYTHON_INSTALL_DIR=%VLO_PYTHON_INSTALL_DIR%"
 for /f "tokens=*" %%V in ('"%UV_BIN%" --version') do set "UV_VERSION=%%V"
 echo [INFO]  %UV_VERSION% found at %UV_BIN%
 
-:: -- 3. Check Python 3.10+ -----------------------------------------
+:: -- 3. Check Python 3.11+ -----------------------------------------
 
-echo [INFO]  Checking Python 3.10+...
+echo [INFO]  Checking Python 3.11+...
 call :find_vlo_python
 if not errorlevel 1 goto :python_found
 
@@ -652,7 +652,7 @@ set "CANDIDATE_SOURCE=%~2"
 if not exist "%CANDIDATE_PATH%" exit /b 1
 echo %CANDIDATE_PATH% | "%FIND_EXE%" /I "\WindowsApps\" >nul
 if not errorlevel 1 exit /b 1
-"%CANDIDATE_PATH%" -c "import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 10) else 1)" >nul 2>&1
+"%CANDIDATE_PATH%" -c "import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 11) else 1)" >nul 2>&1
 if errorlevel 1 exit /b 1
 for /f "tokens=2" %%V in ('"%CANDIDATE_PATH%" --version 2^>^&1') do set "PY_VER=%%V"
 set "PYTHON_CMD=%CANDIDATE_PATH%"
@@ -760,7 +760,7 @@ call :try_python_path "!REG_PYTHON_EXE!" "%~2"
 exit /b !errorlevel!
 
 :try_py_launcher
-py -3 -c "import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 10) else 1)" >nul 2>&1
+py -3 -c "import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 11) else 1)" >nul 2>&1
 if errorlevel 1 exit /b 1
 for /f "tokens=2" %%V in ('py -3 --version 2^>^&1') do set "PY_VER=%%V"
 for /f "tokens=*" %%V in ('py -3 -c "import sys; print(sys.executable)"') do set "PYTHON_CMD=%%V"
@@ -768,7 +768,7 @@ set "PYTHON_SOURCE=py launcher (%~1)"
 exit /b 0
 
 :try_pymanager_launcher
-pymanager exec -V:3 -c "import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 10) else 1)" >nul 2>&1
+pymanager exec -V:3 -c "import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 11) else 1)" >nul 2>&1
 if errorlevel 1 exit /b 1
 for /f "tokens=2" %%V in ('pymanager exec -V:3 --version 2^>^&1') do set "PY_VER=%%V"
 for /f "tokens=*" %%V in ('pymanager exec -V:3 -c "import sys; print(sys.executable)"') do set "PYTHON_CMD=%%V"
@@ -776,7 +776,7 @@ set "PYTHON_SOURCE=Python install manager (%~1)"
 exit /b 0
 
 :prompt_install_vlo_python
-echo [WARN]  No compatible Python 3.10+ runtime was found.
+echo [WARN]  No compatible Python 3.11+ runtime was found.
 echo [INFO]  vlo can install Python %VLO_PYTHON_VERSION% via uv into:
 echo [INFO]    %VLO_PYTHON_INSTALL_DIR%
 echo [INFO]  This install is per-user and vlo-managed.
@@ -784,11 +784,11 @@ echo.
 set "INSTALL_VLO_PYTHON="
 set /p INSTALL_VLO_PYTHON=Install vlo-managed Python %VLO_PYTHON_VERSION% now? [Y/n]:
 if /I "!INSTALL_VLO_PYTHON!"=="N" (
-    call :fail "Python 3.10+ is required but was not installed."
+    call :fail "Python 3.11+ is required but was not installed."
     exit /b 1
 )
 if /I "!INSTALL_VLO_PYTHON!"=="NO" (
-    call :fail "Python 3.10+ is required but was not installed."
+    call :fail "Python 3.11+ is required but was not installed."
     exit /b 1
 )
 call :install_vlo_python

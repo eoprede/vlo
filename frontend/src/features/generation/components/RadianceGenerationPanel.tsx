@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   Box,
   Button,
@@ -18,7 +18,6 @@ import { useAssetStore } from "../../userAssets";
 import { useRadianceGeneration } from "../hooks/useRadianceGeneration";
 import {
   availableMediaKinds,
-  availableOperations,
   isCoreParameter,
   isMediaParameter,
   referenceMediaFields,
@@ -33,6 +32,7 @@ import type {
 import { ReferenceAssetPicker } from "./ReferenceAssetPicker";
 import { GenerationExtensionHosts } from "./GenerationExtensionHosts";
 import type { WorkflowRules } from "../services/workflowRules";
+import { getRadianceGenerationReadiness } from "../radiance/readiness";
 
 export interface RadianceGenerationPanelProps {
   controller?: RadianceGenerationController;
@@ -157,6 +157,9 @@ function CapabilityParameterControl({
             />
           }
         />
+        <Button size="small" onClick={() => onClear(definition.name)}>
+          Clear {label}
+        </Button>
         {nullAction}
       </Box>
     );
@@ -358,14 +361,10 @@ function RadianceGenerationPanelView({
     ? controller.manifest
     : null;
   const modelLoadStatus = modelManifest?.model_load?.status;
-  // A cached manifest is usable only when the backend does not report that
-  // the selected model is unavailable, unauthorized, or still loading.
-  const activeManifest = modelManifest &&
-    (typeof modelLoadStatus !== "string" || modelLoadStatus === "loaded")
-    ? modelManifest
-    : null;
+  const readiness = getRadianceGenerationReadiness(controller);
+  const activeManifest = readiness.manifest;
   const assets = useAssetStore((state) => state.assets);
-  const operations = useMemo(() => availableOperations(activeManifest), [activeManifest]);
+  const operations = readiness.operations;
   const mediaFields = referenceMediaFields(controller.references, controller.operation, assets);
   const changeOperation = controller.setOperation;
   const currentOperation = controller.operation;
@@ -395,13 +394,7 @@ function RadianceGenerationPanelView({
   ) ?? [];
   const basicParameters = visibleParameters.filter((definition) => !definition.advanced);
   const advancedParameters = visibleParameters.filter((definition) => definition.advanced);
-  const canGenerate = Boolean(
-    activeManifest &&
-      operations.includes(controller.operation) &&
-      controller.selectedModel &&
-      !controller.isGenerating &&
-      !controller.isRefreshing,
-  );
+  const canGenerate = readiness.canSubmit;
 
   return (
     <Box
