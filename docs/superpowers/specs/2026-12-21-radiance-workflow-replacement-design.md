@@ -79,6 +79,10 @@ explicitly does not want to preserve legacy workflow features.
   keep the radiance regenerate path.
 - Repo workflow per AGENTS.md: MUI + feature-based layout, tests before commit,
   `npm run check:extension-surface` before handoff.
+- All Python environment management goes through `uv` against `backend/`
+  (`uv sync`, `uv run pytest`, `uv pip` for extras) — consistent with the
+  existing `install.bat` flow; no bare `pip`/`python -m venv`, and no venv
+  regeneration by other means.
 
 ## Approaches
 
@@ -250,7 +254,8 @@ panel must restore the authoring affordances:
 ## Validation
 
 - Backend: focused pytest for runtime-settings radiance fields, settings-change
-  provider invalidation, removed-router 404s; full `npm run test:backend` before commit.
+  provider invalidation, removed-router 404s (run from `backend/` via `uv run
+  pytest …`); full `npm run test:backend` before commit.
 - Frontend: updated `RadianceGenerationPanel`/`GenerationPanel` tests (no
   workflow dropdown; slider/drop-slot rendering from a fixture manifest),
   `ReferenceAssetPicker` tests replaced by drop-slot tests,
