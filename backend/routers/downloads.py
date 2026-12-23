@@ -22,13 +22,9 @@ from services.ai_models.downloads import (
 from services.model_registry import (
     get_available_sam_audio_models,
     get_available_sam2_models,
-    get_available_workflow_models,
     get_sam_audio_download_specs,
     get_sam2_download_specs,
-    get_workflow_download_specs,
-    is_comfyui_model_downloads_enabled,
     is_sam_audio_model_gated,
-    is_workflow_model_gated,
 )
 
 router = APIRouter(prefix="/downloads", tags=["downloads"])
@@ -61,12 +57,6 @@ SAM_AUDIO_GATED_MESSAGE = (
     "Hugging Face access token to download it."
 )
 
-WORKFLOW_GATED_MESSAGE = (
-    "This model is gated on HuggingFace. Accept the "
-    "license on the model's repository and provide a "
-    "HuggingFace access token to download it."
-)
-
 
 def _download_provider_registry() -> DownloadProviderRegistry:
     return DownloadProviderRegistry(
@@ -91,42 +81,8 @@ def _download_provider_registry() -> DownloadProviderRegistry:
                 ),
                 gated_message=SAM_AUDIO_GATED_MESSAGE,
             ),
-            DownloadProvider(
-                model_type="comfyui-workflow",
-                response_key="workflowModels",
-                list_models_fn=lambda context: (
-                    get_available_workflow_models(
-                        context.workflow_id,
-                        context.workflow_graph,
-                    )
-                    if context.workflow_id or context.workflow_graph
-                    else []
-                ),
-                download_specs_fn=lambda model_key, context: (
-                    get_workflow_download_specs(
-                        _require_workflow_source(context),
-                        model_key,
-                        context.workflow_graph,
-                    )
-                ),
-                is_gated_fn=lambda model_key, context: is_workflow_model_gated(
-                    _require_workflow_source(context),
-                    model_key,
-                    context.workflow_graph,
-                ),
-                gated_message=WORKFLOW_GATED_MESSAGE,
-                is_enabled_fn=lambda _context: is_comfyui_model_downloads_enabled(),
-            ),
         ]
     )
-
-
-def _require_workflow_source(context: DownloadContext) -> str | None:
-    if not context.workflow_id and not context.workflow_graph:
-        raise ValueError(
-            "workflowId or workflowGraph is required for ComfyUI workflow downloads"
-        )
-    return context.workflow_id
 
 
 def _resolve_download_request(
@@ -160,8 +116,7 @@ def list_available_models(workflowId: str | None = None):
 
 @router.post("/models")
 def list_available_models_for_graph(request: ListModelsRequest):
-    """POST variant for workflows that live only in the ComfyUI editor: their
-    graph has to travel in the body since there is nothing to load by id."""
+    """POST variant kept for callers that still send workflow fields."""
     return _list_available_models(
         DownloadContext(
             workflow_id=request.workflowId,
@@ -175,7 +130,6 @@ def _list_available_models(context: DownloadContext):
     try:
         sam2_models = registry.list_models_for("sam2", context)
         sam_audio_models = registry.list_models_for("sam-audio", context)
-        workflow_models = registry.list_models_for("comfyui-workflow", context)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -183,7 +137,6 @@ def _list_available_models(context: DownloadContext):
         {
             "sam2": sam2_models,
             "sam-audio": sam_audio_models,
-            "comfyui-workflow": workflow_models,
         },
         context,
         download_service.find_active_jobs_for_paths,
@@ -192,10 +145,6 @@ def _list_available_models(context: DownloadContext):
     return {
         "sam2": sam2_models,
         "samAudio": sam_audio_models,
-        "comfyui": {
-            "modelDownloadsEnabled": is_comfyui_model_downloads_enabled(),
-            "workflowModels": workflow_models,
-        },
     }
 
 

@@ -94,7 +94,7 @@ def test_update_runtime_settings_radiance_unset_keeps_none_clears_str_sets() -> 
     )
 
     # Omitting both fields (the _UNSET default) keeps the persisted values.
-    runtime_settings.update_runtime_settings(workflow_mode="default")
+    runtime_settings.update_runtime_settings()
     assert runtime_settings.get_radiance_endpoint() == (
         "http://one.test",
         "first-key",
@@ -178,7 +178,7 @@ def test_patch_while_pending_returns_409_and_leaves_provider_and_settings(
     assert runtime_settings.get_radiance_endpoint()[0] == "http://old.test"
 
     # A non-radiance change is not gated by the busy guard.
-    other = settings_client.patch("/app/settings", json={"workflowMode": "default"})
+    other = settings_client.patch("/app/settings", json={"modelWorkLeaseWidth": 2})
     assert other.status_code == 200
 
 

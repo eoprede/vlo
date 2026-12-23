@@ -1,4 +1,3 @@
-import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import List
@@ -28,7 +27,6 @@ from routers.extensions import (
 from routers.generation_delivery import router as generation_delivery_router
 from routers.radiance import router as radiance_router
 from routers.runtime_capabilities import router as runtime_capabilities_router
-from routers.workflows import router as workflows_router
 from routers.sam2 import router as sam2_router
 from routers.sam_audio import router as sam_audio_router
 from routers.beats import router as beats_router
@@ -39,7 +37,6 @@ from services.ai_models.capabilities.load_probes import (
     shutdown_runtime_capability_probe_jobs,
 )
 from services.ai_models.health import app_status_providers
-from services.gen_pipeline.prepared_media import sweep_prepared_media
 from services.hardware import detect_local_vram
 from services.legacy_core import project_service
 from services.legacy_core.project_service import get_project_path_by_id
@@ -53,16 +50,6 @@ from web_media_types import guess_web_media_type
 async def application_lifespan(application: FastAPI):
     runtime = get_extension_services().backend_runtime
     try:
-        # Prepared-media groups are a submission-time accelerator, not state
-        # anything depends on. A backend that stopped mid-batch leaves its bytes
-        # behind with nothing scheduled to collect them, so retire them here.
-        try:
-            sweep_prepared_media()
-        except Exception:
-            logging.getLogger(__name__).warning(
-                "Failed to sweep retained prepared media", exc_info=True
-            )
-
         # Radiance requests are interrupted rather than recovered. Native
         # model-work admission can open as soon as the process has started;
         # there is no legacy provider occupancy to reconstruct.
@@ -97,7 +84,6 @@ app.include_router(radiance_router)
 app.include_router(extensions_router)
 app.include_router(app_settings_router)
 app.include_router(runtime_capabilities_router)
-app.include_router(workflows_router)
 app.include_router(app_lifecycle_router)
 
 

@@ -3,54 +3,42 @@ from pathlib import Path
 
 import pytest
 
-from services import runtime_settings, workflow_modes
+from services import runtime_settings
 from services.hardware import VramInfo
 from routers import app_settings
 
 
-def test_runtime_settings_persist_workflow_mode_and_prompt_status(
+def test_runtime_settings_persist_model_work_lease_width(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     settings_path = tmp_path / "app_settings.json"
     monkeypatch.setattr(runtime_settings, "SETTINGS_PATH", settings_path)
 
-    settings = runtime_settings.update_runtime_settings(workflow_mode="high_vram")
+    settings = runtime_settings.update_runtime_settings(model_work_lease_width=3)
 
-    assert settings["workflow_mode"] == "high_vram"
-    assert settings["high_vram_prompt_status"] == "accepted"
+    assert settings["model_work_lease_width"] == 3
     assert json.loads(settings_path.read_text(encoding="utf-8")) == {
-        "workflow_mode": "high_vram",
-        "high_vram_prompt_status": "accepted",
+        "model_work_lease_width": 3
     }
 
 
-def test_declining_high_vram_suppresses_future_prompt(
+def test_runtime_settings_defaults_and_validates_lease_width(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(runtime_settings, "SETTINGS_PATH", tmp_path / "settings.json")
-    assert runtime_settings.should_prompt_for_high_vram(49 * 1024)
 
-    runtime_settings.update_runtime_settings(high_vram_prompt_status="declined")
+    assert runtime_settings.get_runtime_settings()["model_work_lease_width"] == 1
+    assert runtime_settings.get_model_work_lease_width() == 1
 
-    assert not runtime_settings.should_prompt_for_high_vram(49 * 1024)
-
-
-def test_workflow_mode_resolves_high_vram_packaged_directory(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    high_vram_dir = tmp_path / "high"
-    monkeypatch.setattr(runtime_settings, "SETTINGS_PATH", tmp_path / "settings.json")
-    monkeypatch.setattr(workflow_modes, "HIGH_VRAM_WORKFLOWS_DIR", high_vram_dir)
-
-    runtime_settings.update_runtime_settings(workflow_mode="high_vram")
-
-    assert workflow_modes.get_packaged_workflows_dir() == high_vram_dir
+    with pytest.raises(ValueError, match="lease width"):
+        runtime_settings.update_runtime_settings(model_work_lease_width=0)
+    with pytest.raises(ValueError, match="lease width"):
+        runtime_settings.update_runtime_settings(model_work_lease_width=9)
 
 
-def test_public_settings_payload_marks_high_vram_recommendation(
+def test_public_settings_payload_omits_workflow_fields_and_keeps_hardware(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -60,9 +48,11 @@ def test_public_settings_payload_marks_high_vram_recommendation(
         VramInfo(total_mb=48 * 1024, source="nvidia_smi"),
     )
 
-    assert payload["settings"]["workflowMode"] == "default"
+    assert "workflowMode" not in payload["settings"]
+    assert "highVramPromptStatus" not in payload["settings"]
+    assert "shouldPromptForHighVram" not in payload["recommendations"]
     assert payload["hardware"]["vram"]["meetsHighVramThreshold"] is True
-    assert payload["recommendations"]["shouldPromptForHighVram"] is True
+    assert payload["hardware"]["vram"]["totalMb"] == 48 * 1024
 
 
 def test_public_settings_payload_includes_radiance_endpoint_without_key(

@@ -17,7 +17,6 @@ from services.model_work import (
 )
 from services.runtime_settings import (
     get_runtime_settings,
-    should_prompt_for_high_vram,
     update_runtime_settings,
 )
 from services.menu_layouts import (
@@ -40,8 +39,6 @@ def build_public_settings_payload(
 
     return {
         "settings": {
-            "workflowMode": settings["workflow_mode"],
-            "highVramPromptStatus": settings.get("high_vram_prompt_status"),
             "modelWorkLeaseWidth": settings.get("model_work_lease_width", 1),
             "radianceBaseUrl": settings.get("radiance_base_url", ""),
             "hasRadianceApiKey": bool(settings.get("radiance_api_key")),
@@ -54,17 +51,9 @@ def build_public_settings_payload(
             },
             "highVramThresholdMb": HIGH_VRAM_THRESHOLD_MB,
         },
-        "recommendations": {
-            "shouldPromptForHighVram": should_prompt_for_high_vram(
-                resolved_vram.total_mb,
-            ),
-        },
+        "recommendations": {},
     }
 
-
-def _optional_string(payload: dict[str, Any], key: str) -> str | None:
-    value = payload.get(key)
-    return value if isinstance(value, str) else None
 
 
 def _snapshot_is_busy(snapshot: Any) -> bool:
@@ -116,10 +105,9 @@ async def patch_app_settings(request: Request):
             retryable=False,
         )
 
-    update_kwargs: dict[str, Any] = {
-        "workflow_mode": _optional_string(body, "workflowMode"),
-        "high_vram_prompt_status": _optional_string(body, "highVramPromptStatus"),
-    }
+    # Stale workflowMode / highVramPromptStatus keys from mid-session browsers
+    # are intentionally ignored rather than rejected.
+    update_kwargs: dict[str, Any] = {}
     if "modelWorkLeaseWidth" in body:
         raw_width = body.get("modelWorkLeaseWidth")
         if not isinstance(raw_width, int) or isinstance(raw_width, bool):

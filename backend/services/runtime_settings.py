@@ -5,20 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import os
-from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Any, TypedDict
 
 import config
 from config import RUNTIME_ROOT
-from services.hardware import HIGH_VRAM_THRESHOLD_MB
 
 logger = logging.getLogger(__name__)
-
-WorkflowMode = Literal["default", "high_vram"]
-HighVramPromptStatus = Literal["accepted", "declined"]
-
-WORKFLOW_MODES: set[str] = {"default", "high_vram"}
-HIGH_VRAM_PROMPT_STATUSES: set[str] = {"accepted", "declined"}
 
 DEFAULT_MODEL_WORK_LEASE_WIDTH = 1
 MAX_MODEL_WORK_LEASE_WIDTH = 8
@@ -28,16 +20,9 @@ _UNSET = object()
 
 
 class RuntimeSettings(TypedDict, total=False):
-    workflow_mode: WorkflowMode
-    high_vram_prompt_status: HighVramPromptStatus | None
     model_work_lease_width: int
     radiance_base_url: str
     radiance_api_key: str | None
-
-
-def _env_workflow_mode() -> WorkflowMode:
-    raw_mode = os.environ.get("VLO_WORKFLOW_MODE", "default").strip().lower()
-    return "high_vram" if raw_mode in {"high_vram", "high-vram", "highvram"} else "default"
 
 
 def _read_raw_settings() -> dict[str, Any]:
@@ -55,26 +40,6 @@ def _read_raw_settings() -> dict[str, Any]:
 def _write_raw_settings(settings: dict[str, Any]) -> None:
     SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
     SETTINGS_PATH.write_text(json.dumps(settings, indent=2), encoding="utf-8")
-
-
-def _normalize_workflow_mode(value: Any, fallback: WorkflowMode) -> WorkflowMode:
-    if isinstance(value, str):
-        normalized = value.strip().lower().replace("-", "_")
-        if normalized in WORKFLOW_MODES:
-            return normalized  # type: ignore[return-value]
-    return fallback
-
-
-def _normalize_prompt_status(value: Any, allowed: set[str]) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized == "dismissed" and "declined" in allowed:
-            return "declined"
-        if normalized in allowed:
-            return normalized
-    return None
 
 
 def _normalize_lease_width(value: Any) -> int:
@@ -120,21 +85,11 @@ def get_radiance_endpoint() -> tuple[str, str | None]:
 
 
 def get_runtime_settings() -> RuntimeSettings:
-    raw = _read_raw_settings()
-    workflow_mode = _normalize_workflow_mode(
-        raw.get("workflow_mode"),
-        _env_workflow_mode(),
-    )
     radiance_base_url, radiance_api_key = get_radiance_endpoint()
 
     return {
-        "workflow_mode": workflow_mode,
-        "high_vram_prompt_status": _normalize_prompt_status(
-            raw.get("high_vram_prompt_status"),
-            HIGH_VRAM_PROMPT_STATUSES,
-        ),  # type: ignore[typeddict-item]
         "model_work_lease_width": _normalize_lease_width(
-            raw.get("model_work_lease_width", DEFAULT_MODEL_WORK_LEASE_WIDTH)
+            _read_raw_settings().get("model_work_lease_width", DEFAULT_MODEL_WORK_LEASE_WIDTH)
         ),
         "radiance_base_url": radiance_base_url,
         "radiance_api_key": radiance_api_key,
@@ -143,25 +98,11 @@ def get_runtime_settings() -> RuntimeSettings:
 
 def update_runtime_settings(
     *,
-    workflow_mode: WorkflowMode | None = None,
-    high_vram_prompt_status: HighVramPromptStatus | None = None,
     model_work_lease_width: int | None = None,
     radiance_base_url: object = _UNSET,
     radiance_api_key: object = _UNSET,
 ) -> RuntimeSettings:
     raw = _read_raw_settings()
-
-    if workflow_mode is not None:
-        if workflow_mode not in WORKFLOW_MODES:
-            raise ValueError("Invalid workflow mode")
-        raw["workflow_mode"] = workflow_mode
-        if workflow_mode == "high_vram" and high_vram_prompt_status is None:
-            raw["high_vram_prompt_status"] = "accepted"
-
-    if high_vram_prompt_status is not None:
-        if high_vram_prompt_status not in HIGH_VRAM_PROMPT_STATUSES:
-            raise ValueError("Invalid high VRAM prompt status")
-        raw["high_vram_prompt_status"] = high_vram_prompt_status
 
     if model_work_lease_width is not None:
         width = int(model_work_lease_width)
@@ -199,51 +140,5 @@ def update_runtime_settings(
     return get_runtime_settings()
 
 
-def get_workflow_mode() -> WorkflowMode:
-    return get_runtime_settings()["workflow_mode"]
-
-
 def get_model_work_lease_width() -> int:
     return get_runtime_settings()["model_work_lease_width"]
-
-
-def _normalize_install_dir(value: Any) -> str | None:
-    if value is None or not isinstance(value, str):
-        return None
-    normalized = value.strip()
-    if not normalized:
-        return None
-    return str(Path(normalized).expanduser())
-
-
-def get_comfyui_url() -> str:
-    """Legacy workflow-download endpoint configuration."""
-    raw = _read_raw_settings().get("comfyui_url")
-    if isinstance(raw, str) and raw.strip():
-        return raw.strip()
-    return (
-        os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188").strip()
-        or "http://127.0.0.1:8188"
-    )
-
-
-def get_comfyui_install_dir() -> Path | None:
-    """Legacy workflow-download destination, never used by Radiance generation."""
-    raw = _read_raw_settings()
-    value = (
-        raw.get("comfyui_install_dir")
-        if "comfyui_install_dir" in raw
-        else os.environ.get("COMFYUI_INSTALL_DIR")
-    )
-    normalized = _normalize_install_dir(value)
-    return Path(normalized) if normalized is not None else None
-
-
-def should_prompt_for_high_vram(total_vram_mb: int | None) -> bool:
-    settings = get_runtime_settings()
-    return (
-        total_vram_mb is not None
-        and total_vram_mb >= HIGH_VRAM_THRESHOLD_MB
-        and settings["workflow_mode"] == "default"
-        and settings.get("high_vram_prompt_status") is None
-    )
