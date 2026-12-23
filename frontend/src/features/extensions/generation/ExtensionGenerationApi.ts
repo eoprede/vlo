@@ -2,7 +2,6 @@ import { generationSessionService } from "../../generation/services/GenerationSe
 import { generationTextInputClaims } from "../../generation/services/GenerationTextInputClaims";
 import { validateTextInputCommand } from "../../generation/services/generationSessionValidation";
 import { createExtensionTransactionPort } from "./extensionGenerationTransactionPort";
-import { createScopedInputsDraft } from "./extensionGenerationInputsDraft";
 import type { RevisionSource } from "../../../core/shell/revisionRelay";
 import type {
   GenerationTransactionResult,
@@ -271,7 +270,9 @@ export function createExtensionGenerationApi(
       generationSessionSignal,
       "Generation session",
     ),
-    createInputsDraft: (request) => createScopedInputsDraft(scope, request),
+    // The staged draft editor belonged to the workflow input system; the
+    // Radiance panel edits through transactions, so drafts are unavailable.
+    createInputsDraft: () => null,
     registerSubmissionContributor,
     transaction: (label, callback) => {
       if (typeof label !== "string") {

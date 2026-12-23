@@ -1,6 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
-import { captureGenerationDraftInput } from "./GenerationInputCapture";
-import { nativeDraftFor } from "./extensionGenerationInputsDraft";
+import { useEffect } from "react";
 
 interface ExtensionGenerationDraftCaptureProps {
   controller: unknown;
@@ -9,22 +7,16 @@ interface ExtensionGenerationDraftCaptureProps {
   onDone: (error: string | null) => void;
 }
 
-export function ExtensionGenerationDraftCapture({ controller, inputId, at, onDone }: ExtensionGenerationDraftCaptureProps) {
-  const callback = useRef(onDone);
-  useLayoutEffect(() => { callback.current = onDone; }, [onDone]);
+/**
+ * Retained for the `runtime.generationUi` surface: staged drafts belonged to
+ * the workflow input system, and `createInputsDraft` now returns `null`, so
+ * no live draft ever reaches this capture mount.
+ */
+export function ExtensionGenerationDraftCapture({
+  onDone,
+}: ExtensionGenerationDraftCaptureProps) {
   useEffect(() => {
-    const native = nativeDraftFor(controller);
-    if (!native) { callback.current("This draft is no longer available."); return; }
-    let mounted = true;
-    const cancel = captureGenerationDraftInput(native, inputId, at, (error) => {
-      if (mounted) callback.current(error);
-    });
-    return () => {
-      // StrictMode replays setup/cleanup. Cleanup cancels this selection, but
-      // must not dismiss the owner's capture request before the next setup.
-      mounted = false;
-      cancel();
-    };
-  }, [controller, inputId, at]);
+    onDone("Drafts are not available for the Radiance panel.");
+  }, [onDone]);
   return null;
 }

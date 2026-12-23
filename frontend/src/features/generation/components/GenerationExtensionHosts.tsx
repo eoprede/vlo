@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { GenerationInputs } from "./GenerationInputs";
+import { ExtensionPanelSections } from "./ExtensionPanelSections";
 import { generationPanelSectionRegistry } from "../services/GenerationPanelSectionRegistry";
-import type { WorkflowSection } from "../services/workflowRules";
+import type { PanelSectionDescriptor } from "../services/GenerationPanelSectionRegistry";
 import { generationSessionService } from "../services/GenerationSessionService";
 import type { GenerationSessionHost } from "../services/generationSessionTypes";
 import { useAssetStore } from "../../userAssets";
@@ -22,7 +22,6 @@ const getPanelSectionRevision = () => generationPanelSectionRegistry.getRevision
 const subscribeToUiSlots = (listener: () => void) =>
   extensionUiSlotRegistry.subscribe(listener);
 const getUiSlotRevision = () => extensionUiSlotRegistry.getRevision();
-const noop = () => undefined;
 
 /** Mount extension bodies and publish the native generation session. */
 export function GenerationExtensionHosts({
@@ -57,30 +56,21 @@ export function GenerationExtensionHosts({
 
   useEffect(() => generationSessionService.mount(hostRef.current!), []);
 
-  const sections = useMemo<WorkflowSection[]>(
-    () =>
-      generationPanelSectionRegistry.list().map((provider) => ({
-        id: provider.contributionId,
-        title: provider.contributionId,
-        extension: {
-          extension_id: provider.providerId,
-          contribution_id: provider.contributionId,
-          config: {},
-        },
-      })),
+  const sections = useMemo<readonly PanelSectionDescriptor[]>(
+    () => generationPanelSectionRegistry.list(),
     [revision],
   );
 
   useEffect(() => {
     generationSessionService.publish(
-      createRadianceSessionPublication(controller, assets, sections),
+      createRadianceSessionPublication(controller, assets),
     );
-  }, [controller, assets, sections]);
+  }, [controller, assets]);
 
   const anchorSlots = useMemo(() => {
     const slots = new Set<string>();
     for (const section of sections) {
-      const segment = anchorSegment(section.id);
+      const segment = anchorSegment(section.contributionId);
       if (!segment) continue;
       slots.add(`generation.section.${segment}.before`);
       slots.add(`generation.section.${segment}.after`);
@@ -100,25 +90,9 @@ export function GenerationExtensionHosts({
       {uiSlots.map((slot) => (
         <ExtensionUiSlot key={slot} slot={slot} />
       ))}
-      <GenerationInputs
-        inputs={[]}
+      <ExtensionPanelSections
         sections={sections}
         workflowId={controller.selectedModel || null}
-        textValues={{}}
-        onTextValueCommit={noop}
-        mediaInputs={{}}
-        onInputDrop={noop}
-        onExternalInputDrop={noop}
-        onInputClear={noop}
-        onSwapMediaInputs={noop}
-        onMoveMediaInput={noop}
-        onToggleMediaInputOption={noop}
-        onClickSelect={noop}
-        widgetInputs={[]}
-        widgetValues={{}}
-        randomizeToggles={{}}
-        onWidgetChange={noop}
-        onToggleRandomize={noop}
       />
     </>
   );

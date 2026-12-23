@@ -20,16 +20,5 @@ export type {
   RadianceQueueStatus,
   RadianceReferenceInput,
 } from "./radiance/types";
-export { GenerationInputsDraftFields } from "./components/GenerationInputsDraftFields";
-export type { GenerationInputsDraftFieldsProps } from "./components/GenerationInputsDraftFields";
-export { createGenerationInputsDraft } from "./draft/generationInputsDraftController";
-export type {
-  GenerationDraftCommitReading,
-  GenerationDraftReading,
-  GenerationDraftWidgetTarget,
-  GenerationInputsDraftController,
-  GenerationInputsDraftRequest,
-} from "./draft/generationInputsDraftController";
-export type { GenerationInputDraftOp } from "./draft/generationInputsDraft";
-export { useGenerationInputsDraft } from "./draft/useGenerationInputsDraft";
-export type { GenerationInputsDraftHandle } from "./draft/useGenerationInputsDraft";
+export { ExtensionPanelSections } from "./components/ExtensionPanelSections";
+export type { ExtensionPanelSectionsProps } from "./components/ExtensionPanelSections";

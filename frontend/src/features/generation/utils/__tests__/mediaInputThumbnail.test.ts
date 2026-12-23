@@ -2,7 +2,6 @@ import { makeTimelineSelection } from "../../../../testUtils/timelineSelection";
 import { describe, expect, it } from "vitest";
 import { mediaInputThumbnail } from "../mediaInputThumbnail";
 import { buildGenerationMediaItems } from "../generationMediaSnapshot";
-import { toSlotValue } from "../../components/generationInputFieldValues";
 import { toExtensionAssetSnapshot } from "../../../userAssets/api";
 import type { GenerationMediaInputValue, WorkflowInput } from "../../types";
 import type { Asset } from "../../../../types/Asset";
@@ -21,7 +20,6 @@ describe("shared media previews", () => {
     const items = buildGenerationMediaItems(input, { [input.id!]: value }, new Map([[input.id!, input]]), new Set());
     const thumbnail = mediaInputThumbnail(value, input.inputType);
     expect(thumbnail).toBeTruthy();
-    expect(toSlotValue(value, input.inputType)?.thumbnail).toBe(thumbnail);
     expect(items[0].thumbnail).toBe(thumbnail);
   });
 

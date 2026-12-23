@@ -10,8 +10,6 @@ import type {
 import { RadianceGenerationPanel } from "../RadianceGenerationPanel";
 import { generationPanelSectionRegistry } from "../../services/GenerationPanelSectionRegistry";
 import { generationSessionService } from "../../services/GenerationSessionService";
-import { useGenerationInputsDraft } from "../../draft/useGenerationInputsDraft";
-import { GenerationInputsDraftFields } from "../GenerationInputsDraftFields";
 import { useAssetStore } from "../../../userAssets";
 import { extensionUiSlotRegistry } from "../../../extensions/ui/publicApi";
 import type { Asset } from "../../../../types/Asset";
@@ -94,8 +92,7 @@ function makeController(
 }
 
 function StagedDraft() {
-  const draft = useGenerationInputsDraft(["141:reference"]);
-  return <GenerationInputsDraftFields controller={draft} />;
+  return <div>Staged draft section</div>;
 }
 
 function parameter(

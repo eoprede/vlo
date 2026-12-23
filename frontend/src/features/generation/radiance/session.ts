@@ -8,7 +8,6 @@ import type {
   GenerationSessionPublication,
   GenerationSessionJsonValue,
 } from "../services/generationSessionTypes";
-import type { WorkflowSection } from "../services/workflowRules";
 import type { WidgetValueType } from "../types";
 import { isCoreParameter, isMediaParameter } from "./capabilities";
 import type {
@@ -279,7 +278,6 @@ export function radianceSessionFingerprint(
 export function createRadianceSessionPublication(
   controller: RadianceSessionController,
   assets: readonly Asset[],
-  sections: readonly WorkflowSection[] = [],
 ): GenerationSessionPublication {
   const readiness = getRadianceGenerationReadiness(controller);
   return {
@@ -293,7 +291,6 @@ export function createRadianceSessionPublication(
       ...createReferenceInputs(controller, assets),
     ],
     editableWidgets: createEditableWidgets(controller),
-    ...(sections.length > 0 ? { sections } : {}),
     readiness: {
       isLoading: controller.isLoading || controller.isRefreshing,
       isReady: readiness.isReady,

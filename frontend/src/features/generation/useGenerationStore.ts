@@ -1,28 +1,16 @@
 import { create } from "zustand";
 import type { Asset } from "../../types/Asset";
-import type { WorkflowInput } from "./types";
-import type { WorkflowRules } from "./services/workflowRules";
 import { regenerateRadianceAsset as requestRadianceRegeneration } from "./radiance/regenerator";
 
-export { TEMP_WORKFLOW_ID } from "./store/constants";
-
-/** Narrow owner-neutral definition surface shared by generation extensions. */
+/**
+ * Generation state shared outside the Radiance panel. The panel itself owns
+ * its prompt, parameters and references; this store only carries the
+ * regenerate entry point other features reach for.
+ */
 export interface GenerationDefinitionState {
-  workflowInputs: WorkflowInput[];
-  syncedWorkflow: Record<string, unknown> | null;
-  syncedGraphData: Record<string, unknown> | null;
-  activeWorkflowRules: WorkflowRules | null;
-  rawObjectInfo: Record<string, unknown> | null;
-  setActiveWorkflowRules: (rules: WorkflowRules | null) => void;
   regenerateRadianceAsset: (asset: Asset) => Promise<void>;
 }
 
-export const useGenerationStore = create<GenerationDefinitionState>((set) => ({
-  workflowInputs: [],
-  syncedWorkflow: null,
-  syncedGraphData: null,
-  activeWorkflowRules: null,
-  rawObjectInfo: null,
-  setActiveWorkflowRules: (activeWorkflowRules) => set({ activeWorkflowRules }),
+export const useGenerationStore = create<GenerationDefinitionState>(() => ({
   regenerateRadianceAsset: (asset) => requestRadianceRegeneration(asset),
 }));

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionApiScope, ExtensionResource } from "../../types";
 import { mountGenerationSession } from "../../../../testUtils/generationSession";
-import { createExtensionGenerationApi } from "../ExtensionGenerationBridge";
+import { createExtensionGenerationApi } from "../ExtensionGenerationApi";
 import {
   GENERATION_SNAPSHOT_LIMITS,
   resetGenerationSessionProjectionCache,
@@ -102,7 +102,7 @@ afterEach(() => {
   activeUnmount = null;
 });
 
-describe("ExtensionGenerationBridge", () => {
+describe("ExtensionGenerationApi", () => {
   it("registers and disposes a workflow-selected section for its activation owner", () => {
     const api = createExtensionGenerationApi(createScope());
     const component = () => null;
@@ -321,7 +321,7 @@ describe("ExtensionGenerationBridge", () => {
   });
 });
 
-describe("ExtensionGenerationBridge session reads", () => {
+describe("ExtensionGenerationApi session reads", () => {
   it("projects the mounted workflow with its writable widgets marked", () => {
     const session = mountGenerationSession({
       inputs,
@@ -550,7 +550,7 @@ describe("ExtensionGenerationBridge session reads", () => {
   });
 });
 
-describe("ExtensionGenerationBridge widget writes", () => {
+describe("ExtensionGenerationApi widget writes", () => {
   function mountLoader() {
     const session = mountGenerationSession({
       inputs,

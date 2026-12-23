@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GenerationPanel } from "../../GenerationPanel";
 import { useRadianceGeneration } from "../../hooks/useRadianceGeneration";
 import { generationPanelSectionRegistry } from "../../services/GenerationPanelSectionRegistry";
+import { normalizeGenerationPanelSnapshot } from "../../persistence/generationPanelSnapshot";
+import { useGenerationStore } from "../../useGenerationStore";
 import type { RadianceGenerationController } from "../../radiance/types";
 
 vi.mock("../../hooks/useRadianceGeneration", () => ({
@@ -69,6 +71,35 @@ describe("GenerationPanel", () => {
     expect(screen.getByTestId("radiance-generation-panel")).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Model" })).toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("opens a legacy workflow-era persisted snapshot without throwing", () => {
+    // A project saved before the Radiance replacement carries workflow-era
+    // keys; the snapshot reader must ignore them rather than crash the panel.
+    const legacySnapshot = {
+      version: 1,
+      workflowId: "vlo_ltx2_5.json",
+      targetResolution: 720,
+      targetResolutionIsCustom: true,
+      inputs: [{ id: "prompt", value: "legacy" }],
+      graphData: { "1": {} },
+    };
+
+    expect(normalizeGenerationPanelSnapshot(legacySnapshot)).toEqual({
+      version: 1,
+    });
+    expect(normalizeGenerationPanelSnapshot(null)).toBeNull();
+    expect(normalizeGenerationPanelSnapshot({ version: 2 })).toBeNull();
+    expect(normalizeGenerationPanelSnapshot("vlo_ltx2_5.json")).toBeNull();
+
+    vi.mocked(useRadianceGeneration).mockReturnValue(makeController());
+    expect(
+      typeof useGenerationStore.getState().regenerateRadianceAsset,
+    ).toBe("function");
+
+    render(<GenerationPanel />);
+
+    expect(screen.getByTestId("radiance-generation-panel")).toBeInTheDocument();
   });
 
   it("mounts registry-only extension sections without workflow rules", async () => {

@@ -18,6 +18,16 @@ export interface GenerationPanelSectionProviderDefinition {
   render(placement: GenerationPanelSectionPlacement): ReactNode;
 }
 
+/**
+ * A registered panel section as presented to section-only hosts. `title` and
+ * `config` are host-supplied presentation: the registry itself only knows
+ * identities and renderers.
+ */
+export type PanelSectionDescriptor = GenerationPanelSectionProviderDefinition & {
+  readonly title?: string;
+  readonly config?: Readonly<Record<string, unknown>>;
+};
+
 export interface GenerationPanelSectionProviderRegistration {
   readonly id: string;
   dispose(): void;

@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { ExtensionApiScope, ExtensionResource } from "../..";
 import { createVloExtensionApi } from "../../services/FrontendExtensionRuntime";
 import { mountGenerationSession } from "../../../../testUtils/generationSession";
-import { GenerationInputs } from "../../../generation/components/GenerationInputs";
+import { ExtensionPanelSections } from "../../../generation/components/ExtensionPanelSections";
+import { generationPanelSectionRegistry } from "../../../generation/services/GenerationPanelSectionRegistry";
 import { ExtensionModalHost } from "../ExtensionModalHost";
 import { activate } from "../../../../../../extension-fixtures/layout-prompt/frontend/src/index";
 
@@ -43,34 +44,17 @@ describe("layout prompt UI conformance fixture", () => {
     });
     render(
       <>
-        <GenerationInputs
-          inputs={[]}
-          sections={[
-            {
-              id: "layout",
-              title: "Visual layout",
-              extension: {
-                extension_id: "example.layout-prompt",
-                contribution_id: "layout-canvas",
-                config: { buttonLabel: "Layout prompt", stroke: "#22d3ee" },
-              },
-            },
-          ]}
+        <ExtensionPanelSections
+          sections={generationPanelSectionRegistry.list().map((descriptor) =>
+            descriptor.contributionId === "layout-canvas"
+              ? {
+                  ...descriptor,
+                  title: "Visual layout",
+                  config: { buttonLabel: "Layout prompt", stroke: "#22d3ee" },
+                }
+              : descriptor,
+          )}
           workflowId="layout-workflow.json"
-          textValues={{}}
-          onTextValueCommit={vi.fn()}
-          mediaInputs={{}}
-          onInputDrop={vi.fn()}
-          onExternalInputDrop={vi.fn()}
-          onInputClear={vi.fn()}
-          onSwapMediaInputs={vi.fn()}
-          onMoveMediaInput={vi.fn()}
-          onClickSelect={vi.fn()}
-          widgetInputs={[]}
-          widgetValues={{}}
-          randomizeToggles={{}}
-          onWidgetChange={vi.fn()}
-          onToggleRandomize={vi.fn()}
         />
         <ExtensionModalHost />
       </>,
