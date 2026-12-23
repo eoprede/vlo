@@ -63,3 +63,25 @@ def test_public_settings_payload_marks_high_vram_recommendation(
     assert payload["settings"]["workflowMode"] == "default"
     assert payload["hardware"]["vram"]["meetsHighVramThreshold"] is True
     assert payload["recommendations"]["shouldPromptForHighVram"] is True
+
+
+def test_public_settings_payload_includes_radiance_endpoint_without_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(runtime_settings, "SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.delenv("RADIANCE_URL", raising=False)
+    monkeypatch.delenv("RADIANCE_API_KEY", raising=False)
+    runtime_settings.update_runtime_settings(
+        radiance_base_url="http://radiance.test/",
+        radiance_api_key="payload-secret",
+    )
+
+    payload = app_settings.build_public_settings_payload(
+        VramInfo(total_mb=48 * 1024, source="nvidia_smi"),
+    )
+
+    assert payload["settings"]["radianceBaseUrl"] == "http://radiance.test"
+    assert payload["settings"]["hasRadianceApiKey"] is True
+    assert "radianceApiKey" not in payload["settings"]
+    assert "payload-secret" not in str(payload)

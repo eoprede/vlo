@@ -14,6 +14,8 @@ from typing import Any
 import httpx
 
 import config
+from services.runtime_settings import get_radiance_endpoint
+
 from .capabilities import invalidate_capability_manifest
 from .client import RadianceClient
 from .media import resolve_media_inputs
@@ -206,10 +208,16 @@ class RadianceProvider:
         api_key: str | None = None,
         queue: Any | None = None,  # Injected queue avoids a module import cycle.
     ) -> None:
-        self.client = client or RadianceClient(
-            base_url or config.RADIANCE_URL,
-            api_key=api_key if api_key is not None else config.RADIANCE_API_KEY,
-        )
+        if client is None:
+            if base_url is None or api_key is None:
+                effective_url, effective_key = get_radiance_endpoint()
+            else:
+                effective_url, effective_key = base_url, api_key
+            client = RadianceClient(
+                base_url if base_url is not None else effective_url,
+                api_key=api_key if api_key is not None else effective_key,
+            )
+        self.client = client
         self._owns_client = client is None
         self._generation_queue: Any = queue
         self._jobs: dict[str, dict[str, Any]] = {}
@@ -559,6 +567,32 @@ async def close_radiance_provider() -> None:
         _radiance_provider = None
 
 
+def invalidate_radiance_provider() -> None:
+    """Drop the cached singleton so the next provider uses current settings.
+
+    Closing the old client is best-effort: the singleton is cleared first, so
+    a slow or failing close never blocks the next lookup. Inside a running
+    event loop the close is scheduled as a task; otherwise it runs inline.
+    """
+    global _radiance_provider
+    old = _radiance_provider
+    _radiance_provider = None
+    if old is None:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        try:
+            asyncio.run(old.aclose())
+        except Exception:
+            pass
+    else:
+        try:
+            loop.create_task(old.aclose())
+        except RuntimeError:
+            pass
+
+
 async def list_models() -> list[dict[str, object]]:
     return await get_radiance_provider().list_models()
 
@@ -605,6 +639,7 @@ __all__ = [
     "generate",
     "get_capabilities",
     "get_radiance_provider",
+    "invalidate_radiance_provider",
     "list_jobs",
     "list_models",
     "normalize_image_event",
