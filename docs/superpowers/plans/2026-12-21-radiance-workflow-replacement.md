@@ -14,7 +14,7 @@
 
 - Radiance is called only by the backend; browsers call VLO routes only.
 - All Python environment operations go through `uv` from `backend/` (`uv run pytest …`, `uv sync`, `uv pip`); never bare `pip`/`python -m venv`.
-- Frontend changes: `npm run test` before commit; backend changes: `npm run test:backend` (root) before commit. During iteration use focused runs (`uv run pytest tests/test_x.py -k pattern`, `npm run test -- --run <pattern>`).
+- Frontend changes: `npm run test` before commit; backend changes: `npm run test:backend` (root) before commit. During iteration use focused runs (`uv run pytest tests/test_x.py -k pattern`, `npm run test -- --run <pattern>`). Typecheck is `npm run build --prefix frontend` (runs `tsc -b && vite build`); there is no separate typecheck script — do not use `npx tsc --noEmit -p frontend` (the root `tsconfig.json` only lists project references).
 - Do not touch temporal-render `continuity` (`FilterRenderContinuity`, `TemporalRenderCoordinator`, extension SDK sample types) — unrelated concept.
 - Do not remove the `model_work` coordinator or its lease-width setting (SAM2/beats/SAM-audio depend on them).
 - Only qwen-image and minimax-h3 matter; unused model workflows leave with the catalog.
@@ -108,7 +108,7 @@ Failure modes the spec implies that per-task tests must pin (each gets a test in
 - [ ] **Step 2: Run to fail** — `npm run test -- --run RuntimeSettingsDialog`.
 - [ ] **Step 3: Implement** — extend payload types (`radianceBaseUrl: string; hasRadianceApiKey: boolean`), the dialog section (URL TextField with http/https validation, password key field + "Remove key" button sending `null`, Test button, busy fetch), `settingsEvents.ts`, `testRadianceConnection`, and hook subscription. Wire `requestOpenRuntimeSettings` to the existing dialog mount (`AppSettingsMenu`/layout host — subscribe and open).
 - [ ] **Step 4: Panel unreachable state** — extend the "Capabilities unavailable" block: when the models list request failed (add `connectionError: string | null` to `useRadianceGeneration`'s returned controller and `RadianceGenerationController` in `radiance/types.ts`), show "Cannot reach the Radiance server at <baseUrl>" + **Open settings** button instead of the load-model buttons. Add a panel test for this branch.
-- [ ] **Step 5: Run all touched tests to pass; `npx tsc --noEmit -p frontend` (or the repo's typecheck script).**
+- [ ] **Step 5: Run all touched tests to pass; `npm run build --prefix frontend` (canonical typecheck + production build).**
 - [ ] **Step 6: Commit** — message "Add Radiance endpoint settings UI with live refresh".
 
 ---
@@ -117,8 +117,8 @@ Failure modes the spec implies that per-task tests must pin (each gets a test in
 
 **Files:**
 - Delete: `backend/routers/workflows.py`, `backend/services/workflow_rules/`, `backend/services/gen_pipeline/`, `backend/services/workflow_modes.py`, `backend/assets/.config/default_workflows/`, `backend/assets/.config/high_vram_workflows/`, `backend/assets/.config/workflow_menu.json`, `backend/assets/.config/info.txt`
-- Modify: `backend/main.py` (drop `workflows_router` include + `sweep_prepared_media` hook), `backend/services/runtime_settings.py` (drop `workflow_mode`/`high_vram_prompt_status` + helpers), `backend/routers/app_settings.py` (drop those payload fields + `build_public_settings_payload` wiring), `backend/services/model_registry.py` (drop `get_comfyui_url`/`get_comfyui_install_dir`/`is_comfyui_local` usage), `backend/routers/downloads.py` (drop workflow-model specs), `backend/services/runtime_settings.py` `RuntimeSettings` TypedDict
-- Test: delete/adjust `backend/tests/test_workflow_rules*`, `test_legacy_workflow_downloads.py`, and every test importing removed modules (find via `uv run pytest tests -q --collect-only 2>&1 | Select-String "Error"`); extend `test_runtime_settings.py` for the removed fields.
+- Modify: `backend/main.py` (drop `workflows_router` include + `sweep_prepared_media` hook), `backend/services/runtime_settings.py` (drop `workflow_mode`/`high_vram_prompt_status` + helpers, and the `get_comfyui_url`/`get_comfyui_install_dir` definitions — they live here, not in `model_registry.py`), `backend/routers/app_settings.py` (drop those payload fields + `build_public_settings_payload` wiring), `backend/services/model_registry.py` (drop `is_comfyui_local` and the `get_comfyui_url`/`get_comfyui_install_dir` imports/usage), `backend/routers/downloads.py` (drop workflow-model specs), `backend/services/runtime_settings.py` `RuntimeSettings` TypedDict
+- Test: delete/adjust `backend/tests/test_workflow_rules*`, `test_legacy_workflow_downloads.py`, and every test importing removed modules or reading the deleted catalogs — including `test_minimax_h3_*_workflow.py`, `test_minimax_h3_inpaint_*.py`, `test_image_workflow_lora_stacks.py`, `test_inpaint_mask_grow.py`, `test_downloads.py`, `test_downloads_routes_workflow_graph.py`, `minimax_h3_profiles.py` (find the rest via `uv run pytest tests -q --collect-only 2>&1 | Select-String "Error"`); extend `test_runtime_settings.py` for the removed fields.
 
 **Interfaces:**
 - Consumes: Task 1 (radiance fields already live in runtime settings).
@@ -127,7 +127,7 @@ Failure modes the spec implies that per-task tests must pin (each gets a test in
 - [ ] **Step 1: Write failing test** — in `backend/tests/test_release_runtime.py` (or new `test_workflow_removal.py`): `GET /workflows` returns 404 and `/app/settings` GET omits `workflowMode`/`shouldPromptForHighVram`.
 - [ ] **Step 2: Run to fail** — `uv run pytest tests/test_workflow_removal.py -v`.
 - [ ] **Step 3: Delete the files above; edit the modified files.** Keep `model_work` coordinator, lease width, hardware/VRAM payload, SAM2 download specs. Remove the `downloads` workflow path only where `model_type == "comfyui-workflow"`.
-- [ ] **Step 4: Fix collection errors** — run `uv run pytest tests -q --collect-only` from `backend/`; delete tests of removed modules, trim assertions referencing `workflow_mode` in `test_runtime_settings.py`/`test_release_runtime.py`/`test_data_dir_config.py`.
+- [ ] **Step 4: Fix collection errors** — run `uv run pytest tests -q --collect-only` from `backend/`; delete tests of removed modules and catalog-only workflow tests (see Files list), trim assertions referencing `workflow_mode` in `test_runtime_settings.py`/`test_release_runtime.py`/`test_data_dir_config.py`.
 - [ ] **Step 5: Run full backend suite** — `uv run pytest -q`; expect green. Also `uv run python -c "import main"` health check.
 - [ ] **Step 6: Commit** — message "Remove ComfyUI workflow catalog and pipeline from the backend".
 
@@ -147,7 +147,7 @@ Failure modes the spec implies that per-task tests must pin (each gets a test in
 - Produces: `<GenerationPanel />` takes no props (verify all mount sites: `rightSidebarHostViews.ts`, tests).
 
 - [ ] **Step 1: Update `GenerationPanel.test.tsx` first** — asserts no workflow `Select` in the DOM and the radiance panel renders; run to fail (`npm run test -- --run GenerationPanel`).
-- [ ] **Step 2: Implement removals and prop drops; fix every import the compiler flags** (`npx tsc --noEmit` loop).
+- [ ] **Step 2: Implement removals and prop drops; fix every import the compiler flags** (`npm run build --prefix frontend` loop).
 - [ ] **Step 3: Run touched suites** — `npm run test -- --run GenerationPanel RuntimeSettingsDialog AppSettingsMenu downloadApi runtimeApi`; green.
 - [ ] **Step 4: Commit** — message "Drop the workflow dropdown, workflow mode, and workflow download UI".
 
@@ -156,11 +156,11 @@ Failure modes the spec implies that per-task tests must pin (each gets a test in
 ### Task 6: Delete the legacy workflow-input system and trim the store
 
 **Files:**
-- Delete: `frontend/src/features/generation/components/GenerationInputs.tsx`, `GenerationInputsDraftFields.tsx`, `generationInputFields.tsx`, `generationInputFieldValues.ts`, `WidgetInputs.tsx`, `constants/inputNodeMap.ts`, `draft/` (all three modules), `frontend/src/features/extensions/generation/ExtensionGenerationBridge.ts`, `ExtensionGenerationDraftCapture.tsx`, `ExtensionGenerationDraftFields.tsx`, `GenerationInputCapture.ts`, `extensionGenerationInputsDraft.ts`, `extensionGenerationTransactionPort.ts` (and any file that only compiles against deleted types), plus their tests and the conformance tests that load the uninstalled `vlo.minimax-prompt` package (`extensions/views/__tests__/Minimax*`, `extensions/generation/__tests__/LoraPolicyConformance*` if applicable)
+- Delete: `frontend/src/features/generation/components/GenerationInputs.tsx`, `GenerationInputsDraftFields.tsx`, `generationInputFields.tsx`, `generationInputFieldValues.ts`, `GenerationPanelSectionHost.tsx`, `WidgetInputs.tsx`, `constants/inputNodeMap.ts`, `draft/` (all three modules), `frontend/src/features/extensions/generation/ExtensionGenerationBridge.ts`, `ExtensionGenerationDraftCapture.tsx`, `ExtensionGenerationDraftFields.tsx`, `GenerationInputCapture.ts`, `extensionGenerationInputsDraft.ts`, `extensionGenerationTransactionPort.ts`, plus the workflow-rules-only utils `utils/workflowInputs.ts`, `utils/workflowNodeSignature.ts`, `utils/widgetValueReconciliation.ts`, `utils/widgetSubmissionState.ts`, `utils/storedWidgetValues.ts`, `utils/dynamicWidgetBounds.ts`, `utils/nodeBypassWidgets.ts`, `utils/rangeWidgetPairs.ts`, `utils/loraStacks.ts`, `utils/loraLoaderWidgets.ts`, `utils/slotExtractionRequests.ts`, `utils/familyAssignment.ts`, `store/useMediaInputPreparationStore.ts` (and any file that only compiles against deleted types), plus their tests and the conformance tests that load the uninstalled `vlo.minimax-prompt` package (`extensions/views/__tests__/Minimax*`, `extensions/generation/__tests__/LoraPolicyConformance*` if applicable). Note: `services/workflowRules` is a directory (`types.ts` + helpers), not a single file — delete the whole directory if nothing radiance-native still types against it.
 - Keep in place: `frontend/src/features/generation/components/SliderWithCustomOverride.tsx` (Task 8 reuses it)
 - Create: `frontend/src/features/generation/components/ExtensionPanelSections.tsx` — thin replacement for the `GenerationInputs` sections shell used by `GenerationExtensionHosts`: renders registered panel sections + `ExtensionUiSlot`s (copy the section-header markup from `GenerationInputs`, no workflow-rules types)
 - Modify: `frontend/src/features/generation/components/GenerationExtensionHosts.tsx` (mount `ExtensionPanelSections`; publish the radiance session without the workflow sections argument), `frontend/src/features/generation/radiance/session.ts` (drop `sections` parameter of `createRadianceSessionPublication` or keep it fed from the registry), `frontend/src/features/generation/useGenerationStore.ts` + `persistence/generationPanelSnapshot.ts` (strip workflow id/rules/draft state; keep `regenerateRadianceAsset` and delivery/restore state)
-- **Keep:** `pipeline/`, `processing/`, `utils/inputSelection.ts`, `constants/mediaKinds.ts`, `radiance/` module, `GenerationSessionService`, panel-section registry, `services/workflowRules.ts` (only if the session/extension surface still types against it; otherwise delete and fix the session types to be radiance-native — the spec allows either).
+- **Keep:** `pipeline/`, `processing/`, `utils/inputSelection.ts`, `constants/mediaKinds.ts`, `radiance/` module, `GenerationSessionService`, panel-section registry, `services/workflowRules/` directory (only if the session/extension surface still types against it; otherwise delete and fix the session types to be radiance-native — the spec allows either).
 
 **Interfaces:**
 - Consumes: Task 5's propless `GenerationExtensionHosts` contract.
@@ -168,7 +168,7 @@ Failure modes the spec implies that per-task tests must pin (each gets a test in
 
 - [ ] **Step 1: Write the guard test** — extend `GenerationPanel.test.tsx`: rendering `GenerationPanel` inside a project with legacy persisted generation state (fixture with `workflowId: "vlo_ltx2_5.json"` in the snapshot) renders the radiance panel without throwing. Run; note which parts crash.
 - [ ] **Step 2: Replace the sections host** — build `ExtensionPanelSections`, switch `GenerationExtensionHosts` to it, drop the all-noop `GenerationInputs` mount. Run `npm run test -- --run GenerationExtensionHosts panelTakeovers hostMenus` (adjust as needed).
-- [ ] **Step 3: Delete files in the list above in one sweep; run `npx tsc --noEmit` and fix fallout by deleting any remaining dead consumers (not by resurrecting types). Trim `useGenerationStore` and the snapshot persistence to radiance-relevant fields, migrating the persisted snapshot reader to ignore unknown legacy keys.**
+- [ ] **Step 3: Delete files in the list above in one sweep; run `npm run build --prefix frontend` and fix fallout by deleting any remaining dead consumers (not by resurrecting types). Trim `useGenerationStore` and the snapshot persistence to radiance-relevant fields, migrating the persisted snapshot reader to ignore unknown legacy keys.**
 - [ ] **Step 4: Run the full frontend suite** — `npm run test` (this is the task where many tests die with their subjects; every surviving test passes).
 - [ ] **Step 5: Commit** — message "Remove ComfyUI-era generation inputs and legacy store state".
 

@@ -130,9 +130,11 @@ explicitly does not want to preserve legacy workflow features.
   workflow needs: `postprocessors/importAssets` provenance, `pipeline/types`
   shared types, `pipeline/utils/media.ts`, `processing/` resize/crop math
   (the timeline imports `computeMaskCrop`), and `utils/inputSelection.ts`.
-- ComfyUI leftovers: `get_comfyui_url`/`get_comfyui_install_dir`/
-  `is_comfyui_local` in `services/model_registry.py` (only the
-  workflow-download path uses them) and the `workflowId` branch of
+- ComfyUI leftovers: `get_comfyui_url`/`get_comfyui_install_dir` are
+  defined in `services/runtime_settings.py` and `is_comfyui_local` in
+  `services/model_registry.py` (only the workflow-download path uses them;
+  delete the definitions in `runtime_settings.py` and the usage in
+  `model_registry.py`) and the `workflowId` branch of
   `services/downloadApi.ts`/`ModelDownloadPanel.tsx`; SAM2/SAM-audio
   downloads and the VRAM readout in Diagnostics stay.
 - Extensions coupling: `GenerationExtensionHosts` keeps mounting extension
