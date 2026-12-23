@@ -1,95 +1,50 @@
 import { test, expect } from './fixtures';
 import { installApiMock } from './mocks/apiMock';
-import { installWebSocketMock, simulateWsEvent, simulateGenerationComplete } from './mocks/websocketMock';
-
-/** The sole entry in e2e/mocks/fixtures/workflow-list.json. */
-const FIXTURE_WORKFLOW_NAME = 'LTX2.3 I2V / T2V';
+import { installWebSocketMock } from './mocks/websocketMock';
 
 test.describe('Generation Panel', () => {
 
-    test('@smoke Connection chip shows connected status', async ({ page }) => {
-        // Install mocks before navigation
+    test('@smoke Radiance panel offers models and operations, no workflow menu', async ({ page }) => {
         await installWebSocketMock(page);
-        await installApiMock(page, {
-            runtimeStatus: { comfyui: { status: 'connected' } },
-        });
+        await installApiMock(page);
 
-        // Set up editor with default project
         const { EditorComponent } = await import('./components');
         const editor = new EditorComponent(page);
         await editor.setup();
 
         const { generationPanel } = editor;
-        await expect(generationPanel.connectionChip).toBeVisible();
-        await expect(generationPanel.connectionChip).toHaveText('ComfyUI connected');
+        await expect(generationPanel.panel).toBeVisible();
+
+        // Models come from /radiance/models; the first is selected by default.
+        await expect(generationPanel.modelSelect).toBeVisible();
+        await expect(generationPanel.modelSelect).toHaveText('Model A');
+
+        // The operation picker is driven by the capability manifest.
+        await expect(generationPanel.operationSelect).toBeVisible();
+        await expect(generationPanel.operationSelect).toHaveText('Image generation');
+
+        // There is no workflow menu or workflow select any more.
+        await expect(page.getByLabel('Generation workflows')).toHaveCount(0);
+        await expect(generationPanel.panel.getByLabel('Workflow')).toHaveCount(0);
     });
 
-    test('Connection chip shows disconnected status', async ({ page }) => {
+    test('Generation is unavailable when the Radiance server is unreachable', async ({ page }) => {
         await installWebSocketMock(page);
-        await installApiMock(page, {
-            runtimeStatus: { comfyui: { status: 'disconnected', error: null } },
-        });
+        await installApiMock(page, { radianceAvailable: false });
 
         const { EditorComponent } = await import('./components');
         const editor = new EditorComponent(page);
         await editor.setup();
 
         const { generationPanel } = editor;
-        await expect(generationPanel.connectionChip).toBeVisible();
-        await expect(generationPanel.connectionChip).toHaveText('ComfyUI disconnected');
-    });
-
-    test('Workflow menu lists available workflows', async ({ page }) => {
-        await installWebSocketMock(page);
-        await installApiMock(page, {
-            workflowList: [
-                { id: 'wf_a', name: 'Workflow Alpha' },
-                { id: 'wf_b', name: 'Workflow Beta' },
-                { id: 'wf_c', name: 'Workflow Charlie' },
-            ],
-        });
-
-        const { EditorComponent } = await import('./components');
-        const editor = new EditorComponent(page);
-        await editor.setup();
-
-        const { generationPanel } = editor;
-        await expect(generationPanel.workflowMenu).toBeVisible();
-
-        // None of these have a placement in the packaged menu, so all three
-        // sit at its root rather than inside a folder.
-        await expect(generationPanel.workflowMenuItem('Workflow Alpha')).toBeVisible();
-        await expect(generationPanel.workflowMenuItem('Workflow Beta')).toBeVisible();
-        await expect(generationPanel.workflowMenuItem('Workflow Charlie')).toBeVisible();
-    });
-
-    test('Generation is unavailable without a connected backend', async ({ page }) => {
-        await installWebSocketMock(page);
-        await installApiMock(page, {
-            runtimeStatus: { comfyui: { status: 'disconnected', error: null } },
-        });
-
-        const { EditorComponent } = await import('./components');
-        const editor = new EditorComponent(page);
-        await editor.setup();
-
-        // Generating needs a chosen workflow, and the panel withholds the
-        // workflow menu — so also the Generate button — until ComfyUI answers.
-        const { generationPanel } = editor;
-        await expect(generationPanel.panel.getByText('ComfyUI is not connected')).toBeVisible();
-        await expect(generationPanel.workflowMenu).toHaveCount(0);
-        await expect(generationPanel.generateButton).toHaveCount(0);
+        await expect(generationPanel.panel).toBeVisible();
+        await expect(generationPanel.panel.getByText('Cannot reach the Radiance server')).toBeVisible();
+        await expect(generationPanel.generateButton).toBeDisabled();
     });
 
     test('Generate happy path with progress', async ({ page }) => {
         await installWebSocketMock(page);
-        await installApiMock(page, {
-            promptResponse: {
-                prompt_id: 'test-prompt-001',
-                number: 1,
-                node_errors: {},
-            },
-        });
+        await installApiMock(page);
 
         const { EditorComponent } = await import('./components');
         const editor = new EditorComponent(page);
@@ -97,38 +52,15 @@ test.describe('Generation Panel', () => {
 
         const { generationPanel } = editor;
 
-        // The generate controls only exist once a workflow is chosen.
-        await generationPanel.selectWorkflow(FIXTURE_WORKFLOW_NAME);
-        await expect(generationPanel.generateButton).toBeVisible();
-        await expect(generationPanel.generateButton).toHaveText('Generate');
-
-        // Wait for workflow to load (button becomes enabled)
         await expect(generationPanel.generateButton).toBeEnabled({ timeout: 10000 });
+        await generationPanel.prompt.fill('a comic book hero');
 
-        // Click generate
         await generationPanel.clickGenerate();
 
-        // Running jobs expose a dedicated cancel control.
-        await expect(generationPanel.cancelCurrentButton).toBeVisible();
-
-        // Simulate progress events
-        await simulateWsEvent(page, 'executing', {
-            node: '3',
-            prompt_id: 'test-prompt-001',
-        });
-
-        await simulateWsEvent(page, 'progress', {
-            value: 50,
-            max: 100,
-            prompt_id: 'test-prompt-001',
-            node: '3',
-        });
-
-        // Progress bar should appear
+        // A running job exposes its progress and a dedicated cancel control.
         await expect(generationPanel.progressBar).toBeVisible();
-
-        // Complete generation
-        await simulateGenerationComplete(page, 'test-prompt-001', '4', 'output_001.webp');
+        await expect(generationPanel.cancelCurrentButton).toBeVisible();
+        await expect(generationPanel.panel.getByText(/— running/)).toBeVisible();
     });
 
     test('Cancel generation', async ({ page }) => {
@@ -141,202 +73,36 @@ test.describe('Generation Panel', () => {
 
         const { generationPanel } = editor;
 
-        // Wait for workflow to load so button is enabled
-        await generationPanel.selectWorkflow(FIXTURE_WORKFLOW_NAME);
         await expect(generationPanel.generateButton).toBeEnabled({ timeout: 10000 });
-
-        // Start generation
         await generationPanel.clickGenerate();
-
         await expect(generationPanel.cancelCurrentButton).toBeVisible();
 
-        // Click cancel
         await generationPanel.clickCancel();
 
         await expect(generationPanel.cancelCurrentButton).toHaveCount(0);
+        await expect(generationPanel.generateButton).toBeEnabled();
         await expect(generationPanel.generateButton).toHaveText('Generate');
     });
 
-});
-
-test.describe('Workflow menu', () => {
-    // The whole menu has to be on screen at once: the drag runs between a
-    // workflow row at the bottom of the tree and a folder tile near the top.
-    test.use({ viewport: { width: 1900, height: 1400 } });
-
-    test('Drags a workflow into a folder tile', async ({ page }) => {
+    test('A prompt survives switching models', async ({ page }) => {
         await installWebSocketMock(page);
-        await installApiMock(page, {
-            runtimeStatus: { comfyui: { status: 'connected' } },
-            workflowList: [
-                { id: 'vlo_SeedVR2_image.json', name: 'SeedVR2 image' },
-                { id: 'unplaced_workflow.json', name: 'Unplaced workflow' },
-            ],
-        });
+        await installApiMock(page);
 
         const { EditorComponent } = await import('./components');
         const editor = new EditorComponent(page);
         await editor.setup();
 
-        const menu = page.locator('[aria-label="Generation workflows"]');
-        await menu.waitFor();
-        await menu.getByRole('button', { name: 'Edit' }).first().click();
-
-        // "Enhance" under Image: the folder that already holds SeedVR2 image.
-        const tile = menu.getByRole('button', { name: 'Enhance', exact: true }).first();
-        const handle = menu.getByRole('button', { name: 'Move Unplaced workflow' });
-        await handle.scrollIntoViewIfNeeded();
-        const from = (await handle.boundingBox())!;
-        const to = (await tile.boundingBox())!;
-
-        await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
-        await page.mouse.down();
-        await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 20 });
-        // The drag overlay duplicates the label, which proves the drag is live.
-        await expect(menu.getByText('Unplaced workflow')).toHaveCount(2);
-        await page.mouse.up();
-
-        // The workflow left the root list...
-        await expect(
-            menu.getByRole('button', { name: 'Unplaced workflow', exact: true }),
-        ).toHaveCount(0);
-        // ...and is inside the folder it was dropped on.
-        await tile.click();
-        await expect(
-            menu.getByRole('button', { name: 'Unplaced workflow', exact: true }),
-        ).toBeVisible();
-    });
-});
-
-test.describe('Switching workflows', () => {
-    /** A one-node graph whose CLIPTextEncode the panel presents as a prompt. */
-    const promptGraph = (nodeId: number) => ({
-        nodes: [
-            {
-                id: nodeId,
-                type: 'CLIPTextEncode',
-                title: 'Prompt',
-                widgets_values: [''],
-            },
-        ],
-        links: [],
-    });
-
-    /** A sidecar presenting that node's prompt, as packaged workflows do. */
-    const promptRules = (nodeId: number) => ({
-        version: 3,
-        name: 'Fixture',
-        sections: [],
-        nodes: {
-            [String(nodeId)]: {
-                present: { label: 'Prompt', input_type: 'text', param: 'text' },
-            },
-        },
-        validation: { inputs: [] },
-        frontend_controls: {},
-        derived_widgets: [],
-        rewrites: [],
-        effect_switches: [],
-        slots: {},
-        media_fallbacks: [],
-        pipeline: [],
-    });
-
-    /**
-     * Two workflows carrying the same prompt on different nodes — which is what
-     * makes a switch between them a carryover rather than an identifier match.
-     * Both ship a sidecar, so the panel runs in rules mode as the packaged
-     * workflows do; manual mode derives its inputs from the graph instead.
-     */
-    async function installTwoPromptWorkflows(page: Parameters<typeof installApiMock>[0]) {
-        await installWebSocketMock(page);
-        await installApiMock(page, {
-            workflowList: [
-                { id: 'wf_alpha.json', name: 'Alpha' },
-                { id: 'wf_beta.json', name: 'Beta' },
-            ],
-        });
-        // Registered after the mock's own handlers, so these win.
-        await page.route('**/comfy/workflow/content/*', async (route) => {
-            if (route.request().method() === 'PUT') {
-                await route.fulfill({ status: 200 });
-                return;
-            }
-            const isBeta = route.request().url().includes('wf_beta');
-            await route.fulfill({
-                status: 200,
-                contentType: 'application/json',
-                body: JSON.stringify(promptGraph(isBeta ? 31 : 11)),
-            });
-        });
-        await page.route('**/comfy/workflow/rules/*', async (route) => {
-            // Leave the resolve endpoint to the mock; this is the per-id fetch.
-            if (route.request().url().endsWith('/resolve')) {
-                await route.fallback();
-                return;
-            }
-            const isBeta = route.request().url().includes('wf_beta');
-            await route.fulfill({
-                status: 200,
-                contentType: 'application/json',
-                body: JSON.stringify({
-                    workflow_id: isBeta ? 'wf_beta.json' : 'wf_alpha.json',
-                    has_sidecar: true,
-                    rules: promptRules(isBeta ? 31 : 11),
-                    warnings: [],
-                }),
-            });
-        });
-    }
-
-    test('A prompt follows the user to the next workflow', async ({ page }) => {
-        await installTwoPromptWorkflows(page);
-
-        const { EditorComponent } = await import('./components');
-        const editor = new EditorComponent(page);
-        await editor.setup();
         const { generationPanel } = editor;
 
-        await generationPanel.selectWorkflow('Alpha');
-        const prompt = generationPanel.panel.locator('textarea').first();
-        await expect(prompt).toBeVisible({ timeout: 15000 });
-        await prompt.fill('a comic book hero');
+        await expect(generationPanel.prompt).toBeVisible({ timeout: 10000 });
+        await generationPanel.prompt.fill('a comic book hero');
 
-        // Reaching a second workflow means Back, then the menu, then a pick.
-        // The panel is cleared in the middle of that, and the inputs a
-        // carryover matches against go with it.
-        await generationPanel.panel
-            .getByRole('button', { name: 'Back to workflow menu' })
-            .click();
-        await expect(generationPanel.workflowMenu).toBeVisible();
-        await generationPanel.selectWorkflow('Beta');
+        await generationPanel.selectModel('Model B');
+        await expect(generationPanel.modelSelect).toHaveText('Model B');
 
-        const carried = generationPanel.panel.locator('textarea').first();
-        await expect(carried).toBeVisible({ timeout: 15000 });
-        await expect(carried).toHaveValue('a comic book hero');
-    });
-
-    test('A prompt survives backing out and picking the same workflow', async ({ page }) => {
-        await installTwoPromptWorkflows(page);
-
-        const { EditorComponent } = await import('./components');
-        const editor = new EditorComponent(page);
-        await editor.setup();
-        const { generationPanel } = editor;
-
-        await generationPanel.selectWorkflow('Alpha');
-        const prompt = generationPanel.panel.locator('textarea').first();
-        await expect(prompt).toBeVisible({ timeout: 15000 });
-        await prompt.fill('a comic book hero');
-
-        await generationPanel.panel
-            .getByRole('button', { name: 'Back to workflow menu' })
-            .click();
-        await expect(generationPanel.workflowMenu).toBeVisible();
-        await generationPanel.selectWorkflow('Alpha');
-
-        const again = generationPanel.panel.locator('textarea').first();
-        await expect(again).toBeVisible({ timeout: 15000 });
-        await expect(again).toHaveValue('a comic book hero');
+        // The prompt field is rebuilt when the new model's manifest loads,
+        // but the draft itself is kept.
+        await expect(generationPanel.prompt).toBeVisible({ timeout: 10000 });
+        await expect(generationPanel.prompt).toHaveValue('a comic book hero');
     });
 });

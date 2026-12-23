@@ -6,6 +6,8 @@ import { installWebSocketMock } from './mocks/websocketMock';
 const ALLOWED_CONSOLE_ERRORS = [
     /favicon\.ico/i,
     /Failed to load resource: the server responded with a status of 404/i,
+    // The unreachable-Radiance generation test deliberately 503s /radiance/models.
+    /Failed to load resource: the server responded with a status of 503/i,
     // Reloading an open media project aborts in-flight range reads. Mediabunny
     // reports the expected cancellation before the old document is discarded.
     /Error while reading response stream\. Attempting to resume/i,
@@ -84,6 +86,13 @@ export const test = base.extend<{
                 if (
                     response.status() === 404 &&
                     response.url().includes('/__mock-fs/')
+                ) {
+                    return;
+                }
+                // The unreachable-Radiance generation test deliberately 503s /radiance/models.
+                if (
+                    response.status() === 503 &&
+                    response.url().includes('/radiance/models')
                 ) {
                     return;
                 }

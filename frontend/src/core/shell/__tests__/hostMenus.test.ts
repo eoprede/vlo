@@ -123,6 +123,21 @@ describe("Wave 3 host menu subjects", () => {
     ).toBe(false);
   });
 
+  it("rejects app.settings subjects carrying stray app fields", () => {
+    expect(
+      hostMenuCatalog.validateSubject("app.settings", {
+        slot: "app.settings",
+        app: { workflowMode: 42 },
+      }),
+    ).toBe(false);
+    expect(
+      hostMenuCatalog.validateSubject("app.settings", {
+        slot: "app.settings",
+        app: { workflowMode: "high_vram" },
+      }),
+    ).toBe(false);
+  });
+
   it("rejects non-finite and fractional collection counts", () => {
     expect(
       hostMenuCatalog.validateSubject("masks.add.options", {

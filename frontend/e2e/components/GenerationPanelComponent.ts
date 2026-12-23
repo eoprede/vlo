@@ -2,7 +2,7 @@ import { Page } from '@playwright/test';
 
 /**
  * Component Object Model for the Generation Panel.
- * Wraps: GenerationPanel.tsx
+ * Wraps: GenerationPanel.tsx (RadianceGenerationPanel)
  */
 export class GenerationPanelComponent {
     readonly page: Page;
@@ -12,40 +12,33 @@ export class GenerationPanelComponent {
     }
 
     get panel() {
-        return this.page.getByTestId('generation-panel');
+        return this.page.getByTestId('radiance-generation-panel');
     }
 
-    get connectionChip() {
-        return this.page.getByTestId('generation-connection-chip');
+    /** Model picker — the Radiance panel has no workflow menu. */
+    get modelSelect() {
+        return this.panel.getByLabel('Model');
     }
 
-    /** The nested workflow menu shown until a workflow is chosen. */
-    get workflowMenu() {
-        return this.panel.getByLabel('Generation workflows');
+    get operationSelect() {
+        return this.panel.getByLabel('Operation');
     }
 
-    /**
-     * Workflows the menu has no placement for sit at its root, so a fixture
-     * workflow is reachable without opening a folder.
-     */
-    workflowMenuItem(name: string) {
-        return this.workflowMenu.getByRole('button', { name, exact: true });
+    get prompt() {
+        return this.panel.getByLabel('Prompt');
     }
 
     get generateButton() {
-        return this.page.getByTestId('generation-generate-button');
+        return this.panel.getByRole('button', { name: 'Generate', exact: true });
     }
 
     get progressBar() {
-        return this.page.getByTestId('generation-progress-bar');
+        return this.panel.locator('.MuiLinearProgress-root').first();
     }
 
+    /** The job-row cancel control, labelled `Cancel <generation id>`. */
     get cancelCurrentButton() {
-        return this.panel.getByRole('button', { name: 'Cancel current generation' });
-    }
-
-    get sendToTimelineButton() {
-        return this.page.getByTestId('generation-send-to-timeline-button');
+        return this.panel.getByRole('button', { name: /^Cancel / }).first();
     }
 
     async clickGenerate() {
@@ -56,7 +49,13 @@ export class GenerationPanelComponent {
         await this.cancelCurrentButton.click();
     }
 
-    async selectWorkflow(name: string) {
-        await this.workflowMenuItem(name).click();
+    async selectModel(name: string) {
+        await this.modelSelect.click();
+        await this.page.getByRole('option', { name, exact: true }).click();
+    }
+
+    async selectOperation(name: string) {
+        await this.operationSelect.click();
+        await this.page.getByRole('option', { name, exact: true }).click();
     }
 }

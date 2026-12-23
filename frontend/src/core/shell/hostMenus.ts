@@ -380,12 +380,12 @@ function validateProjectSettingsSubject(subject: unknown): boolean {
   );
 }
 
-/** Subject: `{ slot, app: install-wide runtime snapshot }`. */
+/** Subject: `{ slot, app: {} }` — the app scope carries no fields. */
 function validateAppSettingsSubject(subject: unknown): boolean {
   if (!isRecord(subject) || subject.slot !== "app.settings") {
     return false;
   }
-  return isRecord(subject.app);
+  return isRecord(subject.app) && Object.keys(subject.app).length === 0;
 }
 
 /** Subject: `{ slot, project: detached recent-project descriptor }`. */
