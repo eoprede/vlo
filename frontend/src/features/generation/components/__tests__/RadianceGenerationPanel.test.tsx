@@ -327,6 +327,35 @@ describe("RadianceGenerationPanel", () => {
     expect(container.querySelector('[data-media-kind="reference"]')).not.toBeNull();
   });
 
+  it("mounts drop-slot media grids instead of reference picker rows", () => {
+    const asset: Asset = {
+      id: "slot-asset",
+      hash: "hash",
+      name: "Slot start",
+      type: "image",
+      src: "blob:slot",
+      createdAt: 0,
+    };
+    useAssetStore.setState({ assets: [asset] });
+    try {
+      render(
+        <RadianceGenerationPanel
+          controller={makeController({
+            references: [{ assetId: "slot-asset", mediaKind: "reference" }],
+          })}
+        />,
+      );
+      expect(
+        screen.getByTestId("radiance-slot-reference-image"),
+      ).toBeInTheDocument();
+      const tile = screen.getByTestId("radiance-media-tile");
+      expect(tile).toHaveAttribute("data-media-kind", "reference");
+      expect(screen.queryByTestId("reference-asset-picker")).not.toBeInTheDocument();
+    } finally {
+      useAssetStore.setState({ assets: [] });
+    }
+  });
+
   it("does not offer image generation for required video-only parameters", () => {
     const videoManifest = capabilityManifest([
       parameter("prompt", "string", { required: true }),

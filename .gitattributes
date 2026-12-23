@@ -232,7 +232,7 @@
 # delivery seams; keep its new call sites visible to extension-surface review.
 /frontend/src/features/generation/components/RadianceGenerationPanel.tsx extension-surface=adapter
 /frontend/src/features/generation/components/GenerationExtensionHosts.tsx extension-surface=adapter
-/frontend/src/features/generation/components/ReferenceAssetPicker.tsx extension-surface=adapter
+/frontend/src/features/generation/components/RadianceMediaSlots.tsx extension-surface=adapter
 /frontend/src/features/generation/hooks/useRadianceGeneration.ts extension-surface=adapter
 /frontend/src/features/generation/hooks/useWorkflowRules.ts extension-surface=adapter
 /frontend/src/features/generation/services/workflowRulesApi.ts extension-surface=adapter

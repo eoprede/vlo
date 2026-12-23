@@ -17,7 +17,6 @@ import { styled } from "@mui/material/styles";
 import { useAssetStore } from "../../userAssets";
 import { useRadianceGeneration } from "../hooks/useRadianceGeneration";
 import {
-  availableMediaKinds,
   isCoreParameter,
   isMediaParameter,
   referenceMediaFields,
@@ -29,7 +28,7 @@ import type {
   RadianceOperation,
   RadianceParameterDefinition,
 } from "../radiance/types";
-import { ReferenceAssetPicker } from "./ReferenceAssetPicker";
+import { RadianceMediaSlots } from "./RadianceMediaSlots";
 import { GenerationExtensionHosts } from "./GenerationExtensionHosts";
 import { getRadianceGenerationReadiness } from "../radiance/readiness";
 import { requestOpenRuntimeSettings } from "../radiance/settingsEvents";
@@ -270,40 +269,6 @@ function CapabilityParameterControl({
   );
 }
 
-function ReferenceFields({
-  controller,
-  operation,
-  manifest,
-}: {
-  controller: RadianceGenerationController;
-  operation: RadianceOperation;
-  manifest: RadianceCapabilityManifest;
-}) {
-  const assets = useAssetStore((state) => state.assets);
-  const kinds = availableMediaKinds(manifest, operation);
-  const labels = {
-    reference: "Reference images",
-    keyframe: "Keyframes",
-    song_guide: "Song guide",
-    edit_image: "Edit images",
-    mask: "Masks",
-  } as const;
-  return (
-    <Box>
-      {kinds.map((kind) => (
-        <ReferenceAssetPicker
-          key={kind}
-          assets={assets}
-          value={controller.references}
-          onChange={controller.setReferences}
-          label={labels[kind]}
-          mediaKind={kind}
-        />
-      ))}
-    </Box>
-  );
-}
-
 function GenerationJobList({
   jobs,
   onCancel,
@@ -522,10 +487,11 @@ function RadianceGenerationPanelView({
               ))}
             </Box>
           ) : null}
-          <ReferenceFields
-            controller={controller}
-            operation={controller.operation}
+          <RadianceMediaSlots
             manifest={activeManifest}
+            operation={controller.operation}
+            references={controller.references}
+            onChange={controller.setReferences}
           />
         </>
       )}
