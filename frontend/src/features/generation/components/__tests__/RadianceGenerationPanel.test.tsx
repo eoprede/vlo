@@ -58,6 +58,10 @@ function makeController(
     parameters: {},
     overriddenParameters: {},
     references: [],
+    preparedFiles: new Map(),
+    referenceResolution: "keep",
+    setPreparedFile: vi.fn(),
+    setReferenceResolution: vi.fn(),
     queue: {
       active: [],
       pending: [],
@@ -709,6 +713,24 @@ describe("RadianceGenerationPanel", () => {
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "Quality" }));
     fireEvent.click(screen.getByRole("option", { name: "high" }));
     expect(setParameter).toHaveBeenCalledWith("quality", "high");
+  });
+
+  it("offers Reference resolution keep/fit in Advanced", () => {
+    const setReferenceResolution = vi.fn();
+    render(
+      <RadianceGenerationPanel
+        controller={makeController({ setReferenceResolution })}
+      />,
+    );
+    expect(
+      screen.queryByRole("combobox", { name: "Reference resolution" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Advanced/ }));
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "Reference resolution" }));
+    expect(screen.getByRole("option", { name: "Keep original" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Fit to output size" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("option", { name: "Fit to output size" }));
+    expect(setReferenceResolution).toHaveBeenCalledWith("fit");
   });
 
   it("hides Advanced parameters until the Accordion opens", () => {

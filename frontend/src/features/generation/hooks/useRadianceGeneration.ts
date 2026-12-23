@@ -35,7 +35,13 @@ import type {
   RadianceQueueSnapshot,
   RadianceQueueStatus,
   RadianceReferenceInput,
+  RadianceReferenceResolution,
 } from "../radiance/types";
+import {
+  makePreparedAssetId,
+  prepareImageFileFit,
+  prepareVideoFileFit,
+} from "../radiance/mediaPrep";
 import { filterReferencesForOperation } from "../radiance/capabilities";
 import { getRadianceGenerationReadiness } from "../radiance/readiness";
 import {
@@ -517,6 +523,11 @@ export function useRadianceGeneration(
   const [parameters, setParameters] = useState<Record<string, unknown>>({});
   const [overriddenParameters, setOverriddenParameters] = useState<Record<string, unknown>>({});
   const [references, setReferences] = useState<RadianceReferenceInput[]>([]);
+  const [preparedFiles, setPreparedFiles] = useState<ReadonlyMap<string, File>>(
+    () => new Map(),
+  );
+  const [referenceResolution, setReferenceResolutionState] =
+    useState<RadianceReferenceResolution>("keep");
   const [queue, setQueue] = useState<RadianceQueueStatus>(emptyQueue);
   const [jobs, setJobs] = useState<RadianceGenerationJob[]>(() => readStoredJobs(projectId));
   const jobsRef = useRef(jobs);
@@ -670,6 +681,7 @@ export function useRadianceGeneration(
     setParameters({});
     setOverriddenParameters({});
     setReferences([]);
+    setPreparedFiles(new Map());
     setOperation("image");
     setError(null);
   }, []);
@@ -687,6 +699,7 @@ export function useRadianceGeneration(
     setParameters({});
     setOverriddenParameters({});
     setReferences([]);
+    setPreparedFiles(new Map());
     setError(null);
     try {
       const nextManifest = await getRadianceCapabilities(model);
@@ -972,6 +985,15 @@ export function useRadianceGeneration(
     });
   }, []);
 
+  const setPreparedFile = useCallback((assetId: string, file: File) => {
+    setPreparedFiles((current) => new Map(current).set(assetId, file));
+  }, []);
+
+  const setReferenceResolution = useCallback(
+    (value: RadianceReferenceResolution) => setReferenceResolutionState(value),
+    [],
+  );
+
   const generate = useCallback(async (): Promise<string | null> => {
     const model = selectedModelRef.current;
     const currentManifest = manifest;
@@ -1039,10 +1061,67 @@ export function useRadianceGeneration(
         operation,
         submission.references,
       );
+      // Prepared files (captured frames, trimmed fragments, fit copies) live
+      // only in this controller, so they are uploaded under their synthetic
+      // IDs before submission. With "fit", unprepared image/video references
+      // are fetched from the asset's static URL / local file, downscaled
+      // into the selected output size, and replaced by fresh prepared IDs.
+      // Audio and song-guide references are never fitted.
+      const sizeDefinition = activeManifest.parameters.find(
+        (parameter) => parameter.data_type === "size" || parameter.name === "size",
+      );
+      const rawSizeValue: unknown = sizeDefinition
+        ? submission.parameters[sizeDefinition.name]
+        : undefined;
+      const sizeValue = typeof rawSizeValue === "string" ? rawSizeValue : null;
+      const uploads = new Map<string, File>(preparedFiles);
+      let finalReferences = submittedReferences;
+      if (referenceResolution === "fit" && sizeValue) {
+        finalReferences = [];
+        for (const reference of submittedReferences) {
+          if (uploads.has(reference.assetId) || reference.mediaKind === "song_guide") {
+            finalReferences.push(reference);
+            continue;
+          }
+          const asset = assets.find((candidate) => candidate.id === reference.assetId);
+          if (!asset || (asset.type !== "image" && asset.type !== "video")) {
+            finalReferences.push(reference);
+            continue;
+          }
+          let sourceFile: File | null = asset.file ?? null;
+          if (!sourceFile && asset.src) {
+            const response = await fetch(asset.src);
+            if (!response.ok) throw new Error(`Failed to read asset ${asset.id}`);
+            const blob = await response.blob();
+            const fallbackType = asset.type === "video" ? "video/mp4" : "image/png";
+            sourceFile = new File([blob], asset.name, { type: blob.type || fallbackType });
+          }
+          if (!sourceFile) {
+            finalReferences.push(reference);
+            continue;
+          }
+          const fitted =
+            asset.type === "image"
+              ? await prepareImageFileFit(sourceFile, sizeValue)
+              : await prepareVideoFileFit(sourceFile, sizeValue);
+          if (fitted === sourceFile) {
+            finalReferences.push(reference);
+            continue;
+          }
+          const preparedId = makePreparedAssetId();
+          uploads.set(preparedId, fitted);
+          finalReferences.push({ ...reference, assetId: preparedId });
+        }
+      }
       // Browser-only assets are uploaded under their VLO IDs. Disk-backed
       // assets remain ID-only requests so the backend performs resolution and
       // media-kind validation using its project stores.
-      for (const reference of submittedReferences) {
+      for (const reference of finalReferences) {
+        const prepared = uploads.get(reference.assetId);
+        if (prepared) {
+          await uploadRadianceAsset(projectId, reference.assetId, prepared, prepared.name);
+          continue;
+        }
         const asset = assets.find((candidate) => candidate.id === reference.assetId);
         if (!asset) continue;
         if (asset.file) {
@@ -1064,7 +1143,7 @@ export function useRadianceGeneration(
         prompt: submission.prompt,
         operation,
         parameters: mapParameters(submission.parameters),
-        references: submittedReferences,
+        references: finalReferences,
         projectId,
         generationId,
         clientSubmissionId: globalThis.crypto.randomUUID(),
@@ -1092,7 +1171,7 @@ export function useRadianceGeneration(
     } finally {
       setIsGenerating(false);
     }
-  }, [applyEvent, assets, error, isGenerating, isLoading, isRefreshing, manifest, operation, overriddenParameters, parameters, projectId, prompt, queue, references, updateBackendInstance]);
+  }, [applyEvent, assets, error, isGenerating, isLoading, isRefreshing, manifest, operation, overriddenParameters, parameters, preparedFiles, projectId, prompt, queue, referenceResolution, references, updateBackendInstance]);
 
   const cancel = useCallback(async (generationId: string) => {
     try {
@@ -1132,6 +1211,8 @@ export function useRadianceGeneration(
     parameters,
     overriddenParameters,
     references,
+    preparedFiles,
+    referenceResolution,
     queue,
     jobs,
     activeJob,
@@ -1148,6 +1229,8 @@ export function useRadianceGeneration(
     setParameter,
     clearParameter,
     setReferences,
+    setPreparedFile,
+    setReferenceResolution,
     refreshCapabilities,
     generate,
     cancel,

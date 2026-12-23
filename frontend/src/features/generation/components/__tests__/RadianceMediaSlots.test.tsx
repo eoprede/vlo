@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Asset } from "../../../../types/Asset";
 import { useAssetStore } from "../../../userAssets";
@@ -17,6 +17,10 @@ const dnd = vi.hoisted(() => ({
   isOver: false,
   droppables: [] as Array<{ id: string; data: Record<string, unknown> }>,
   setNodeRef: vi.fn(),
+}));
+
+vi.mock("../../radiance/mediaPrep", () => ({
+  makePreparedAssetId: () => "prepared_test_1",
 }));
 
 vi.mock("@dnd-kit/core", () => ({
@@ -83,7 +87,7 @@ function droppable(id: string) {
 function dropOn(id: string, asset: Asset) {
   const onDrop = droppable(id).data.onDrop as ((asset: Asset) => void) | undefined;
   if (!onDrop) throw new Error(`droppable ${id} has no onDrop`);
-  onDrop(asset);
+  act(() => onDrop(asset));
 }
 
 beforeEach(() => {
@@ -130,14 +134,78 @@ describe("RadianceMediaSlots", () => {
     ]);
   });
 
-  it("accepts a video dropped on the image-reference slot for now", () => {
-    const { props } = renderSlots();
+  it("opens the frame picker for a video dropped on the image-reference slot", async () => {
+    const png = new File(["png"], "captured.png", { type: "image/png" });
+    const captureFrame = vi.fn(async () => png);
+    const onPreparedFile = vi.fn();
+    const { props } = renderSlots({ captureFrame, onPreparedFile });
 
     dropOn("radiance-slot-reference-image", assets[3]);
 
+    expect(props.onChange).not.toHaveBeenCalled();
+    expect(screen.getByText("Capture frame from Clip")).toBeInTheDocument();
+    expect(screen.getByTestId("frame-picker-video")).toHaveAttribute("src", "blob:vid-1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Capture" }));
+
+    await waitFor(() => expect(props.onChange).toHaveBeenCalled());
+    expect(captureFrame).toHaveBeenCalledWith(assets[3], 0);
+    expect(onPreparedFile).toHaveBeenCalledWith("prepared_test_1", png);
     expect(props.onChange).toHaveBeenCalledWith([
-      { assetId: "vid-1", mediaKind: "reference" },
+      { assetId: "prepared_test_1", mediaKind: "reference" },
     ]);
+  });
+
+  it("captures a frame from a reference-video tile and replaces its reference", async () => {
+    const png = new File(["png"], "captured.png", { type: "image/png" });
+    const captureFrame = vi.fn(async () => png);
+    const onPreparedFile = vi.fn();
+    const { props } = renderSlots({
+      references: [{ assetId: "vid-1", mediaKind: "reference" }],
+      captureFrame,
+      onPreparedFile,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Capture frame…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Capture" }));
+
+    await waitFor(() => expect(props.onChange).toHaveBeenCalled());
+    expect(onPreparedFile).toHaveBeenCalledWith("prepared_test_1", png);
+    expect(props.onChange).toHaveBeenCalledWith([
+      { assetId: "prepared_test_1", mediaKind: "reference" },
+    ]);
+  });
+
+  it("trims a reference-video tile into a prepared fragment reference", async () => {
+    const fragment = new File(["video"], "clip-excerpt.mp4", { type: "video/mp4" });
+    const extractRange = vi.fn(async () => fragment);
+    const onPreparedFile = vi.fn();
+    const { props } = renderSlots({
+      references: [{ assetId: "vid-1", mediaKind: "reference" }],
+      extractRange,
+      onPreparedFile,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Trim fragment…" }));
+    expect(screen.getByText("Trim fragment from Clip")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Extract fragment" }));
+
+    await waitFor(() => expect(props.onChange).toHaveBeenCalled());
+    expect(extractRange).toHaveBeenCalledWith(assets[3], 0, expect.any(Number));
+    expect(onPreparedFile).toHaveBeenCalledWith("prepared_test_1", fragment);
+    expect(props.onChange).toHaveBeenCalledWith([
+      { assetId: "prepared_test_1", mediaKind: "reference" },
+    ]);
+  });
+
+  it("allows the same asset once per reference family", () => {
+    const { props } = renderSlots({
+      references: [{ assetId: "vid-1", mediaKind: "reference" }],
+    });
+    // vid-1 already occupies the video grid; the image grid is not at its
+    // duplicate/limit state because of a different-family entry.
+    dropOn("radiance-slot-reference-video", assets[3]);
+    expect(props.onChange).not.toHaveBeenCalled();
   });
 
   it("acceptsAssetForSlot keeps family and kind rules", () => {

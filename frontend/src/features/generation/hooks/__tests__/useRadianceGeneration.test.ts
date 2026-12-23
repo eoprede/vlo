@@ -28,6 +28,15 @@ const mocks = vi.hoisted(() => ({
   uploadAsset: vi.fn(),
   fetchOutput: vi.fn(),
   addLocalAsset: vi.fn(),
+  prepareImageFit: vi.fn(),
+  prepareVideoFit: vi.fn(),
+  makePreparedId: vi.fn(),
+}));
+
+vi.mock("../../radiance/mediaPrep", () => ({
+  prepareImageFileFit: mocks.prepareImageFit,
+  prepareVideoFileFit: mocks.prepareVideoFit,
+  makePreparedAssetId: mocks.makePreparedId,
 }));
 
 vi.mock("../../services/radianceBackendApi", async (importOriginal) => {
@@ -201,6 +210,14 @@ beforeEach(() => {
     status: "cancelled",
   }));
   mocks.uploadAsset.mockResolvedValue({ uploaded: true });
+  let preparedCounter = 0;
+  mocks.makePreparedId.mockImplementation(() => `prepared_fit_${++preparedCounter}`);
+  mocks.prepareImageFit.mockImplementation(async (file: File) =>
+    new File(["fitted"], `fitted-${file.name}`, { type: file.type || "image/png" }),
+  );
+  mocks.prepareVideoFit.mockImplementation(async (file: File) =>
+    new File(["fitted"], `fitted-${file.name}`, { type: file.type || "video/mp4" }),
+  );
 });
 
 afterEach(() => {
@@ -1291,6 +1308,139 @@ describe("useRadianceGeneration", () => {
       expect(mocks.getCapabilities.mock.calls.length).toBeGreaterThan(capabilityCalls);
     });
     expect(result.current.connectionError).toBeNull();
+  });
+
+  it("exposes preparedFiles and referenceResolution controls", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    expect(result.current.referenceResolution).toBe("keep");
+    expect(result.current.preparedFiles.size).toBe(0);
+    const file = new File(["png"], "frame.png", { type: "image/png" });
+    act(() => {
+      result.current.setPreparedFile("prepared_x", file);
+      result.current.setReferenceResolution("fit");
+    });
+    expect(result.current.preparedFiles.get("prepared_x")).toBe(file);
+    expect(result.current.referenceResolution).toBe("fit");
+  });
+
+  it("uploads a prepared file before generateRadiance and keeps its reference id", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    await waitFor(() => expect(result.current.manifest?.model).toBe("model-a"));
+    const png = new File(["png"], "captured.png", { type: "image/png" });
+    act(() => {
+      result.current.setPreparedFile("prepared_x", png);
+      result.current.setReferences([{ assetId: "prepared_x", mediaKind: "reference" }]);
+    });
+    await act(async () => {
+      await result.current.generate();
+    });
+    expect(mocks.uploadAsset).toHaveBeenCalledWith("project-1", "prepared_x", png, "captured.png");
+    expect(mocks.uploadAsset.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.generate.mock.invocationCallOrder[0],
+    );
+    expect(mocks.generate.mock.calls[0][0].references).toEqual([
+      { assetId: "prepared_x", mediaKind: "reference" },
+    ]);
+  });
+
+  it("fits unprepared image and video references when referenceResolution is fit", async () => {
+    mocks.getCapabilities.mockImplementation(async (model: string) => ({
+      ...manifest(model),
+      parameters: [
+        ...manifest(model).parameters,
+        {
+          name: "size",
+          data_type: "size",
+          api_field: "size",
+          required: false,
+          advanced: false,
+          depends_on: [],
+          nullable: false,
+          minimum: null,
+          maximum: null,
+          choices: [],
+        },
+      ],
+    }));
+    const assets: Asset[] = [
+      { id: "img-1", hash: "h1", name: "photo.png", type: "image", src: "assets/img-1.png", createdAt: 0 },
+      { id: "vid-1", hash: "h2", name: "clip.mp4", type: "video", src: "assets/vid-1.mp4", createdAt: 0 },
+      { id: "aud-1", hash: "h3", name: "song.mp3", type: "audio", src: "assets/aud-1.mp3", createdAt: 0 },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => ({
+        ok: true,
+        blob: async () =>
+          new Blob(["bytes"], { type: url.endsWith(".mp4") ? "video/mp4" : "image/png" }),
+      })),
+    );
+    try {
+      const socket = makeSocket();
+      const { result } = renderHook(() =>
+        useRadianceGeneration({ ...hookOptions(socket), assets }),
+      );
+      await waitFor(() => expect(result.current.manifest?.model).toBe("model-a"));
+      act(() => {
+        result.current.setParameter("size", "1024x1024");
+        result.current.setReferenceResolution("fit");
+        result.current.setReferences([
+          { assetId: "img-1", mediaKind: "reference" },
+          { assetId: "vid-1", mediaKind: "reference" },
+          { assetId: "aud-1", mediaKind: "reference" },
+        ]);
+      });
+      await act(async () => {
+        await result.current.generate();
+      });
+      expect(mocks.prepareImageFit).toHaveBeenCalledTimes(1);
+      expect(mocks.prepareImageFit.mock.calls[0][0].name).toBe("photo.png");
+      expect(mocks.prepareImageFit.mock.calls[0][1]).toBe("1024x1024");
+      expect(mocks.prepareVideoFit).toHaveBeenCalledTimes(1);
+      expect(mocks.prepareVideoFit.mock.calls[0][0].name).toBe("clip.mp4");
+      expect(mocks.prepareVideoFit.mock.calls[0][1]).toBe("1024x1024");
+      expect(mocks.uploadAsset).toHaveBeenCalledWith(
+        "project-1",
+        "prepared_fit_1",
+        expect.any(File),
+        "fitted-photo.png",
+      );
+      expect(mocks.uploadAsset).toHaveBeenCalledWith(
+        "project-1",
+        "prepared_fit_2",
+        expect.any(File),
+        "fitted-clip.mp4",
+      );
+      expect(mocks.generate.mock.calls[0][0].references).toEqual([
+        { assetId: "prepared_fit_1", mediaKind: "reference" },
+        { assetId: "prepared_fit_2", mediaKind: "reference" },
+        { assetId: "aud-1", mediaKind: "reference" },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps disk-backed references untouched and uploads nothing when referenceResolution is keep", async () => {
+    const assets: Asset[] = [
+      { id: "img-1", hash: "h1", name: "photo.png", type: "image", src: "assets/img-1.png", createdAt: 0 },
+    ];
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration({ ...hookOptions(socket), assets }));
+    await waitFor(() => expect(result.current.manifest?.model).toBe("model-a"));
+    act(() => {
+      result.current.setReferences([{ assetId: "img-1", mediaKind: "reference" }]);
+    });
+    await act(async () => {
+      await result.current.generate();
+    });
+    expect(mocks.prepareImageFit).not.toHaveBeenCalled();
+    expect(mocks.uploadAsset).not.toHaveBeenCalled();
+    expect(mocks.generate.mock.calls[0][0].references).toEqual([
+      { assetId: "img-1", mediaKind: "reference" },
+    ]);
   });
 
   it("surfaces a model-list failure as connectionError", async () => {

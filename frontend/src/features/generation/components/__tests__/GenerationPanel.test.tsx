@@ -22,6 +22,8 @@ function makeController(): RadianceGenerationController {
     parameters: {},
     overriddenParameters: {},
     references: [],
+    preparedFiles: new Map(),
+    referenceResolution: "keep",
     queue: {
       active: [],
       pending: [],
@@ -46,6 +48,8 @@ function makeController(): RadianceGenerationController {
     setParameter: vi.fn(),
     clearParameter: vi.fn(),
     setReferences: vi.fn(),
+    setPreparedFile: vi.fn(),
+    setReferenceResolution: vi.fn(),
     refreshCapabilities: vi.fn(),
     generate: vi.fn(),
     cancel: vi.fn(),

@@ -1,6 +1,7 @@
 import type { RadianceGenerationManifest } from "../../../types/Asset";
 
 export type RadianceOperation = "image" | "edit" | "video";
+export type RadianceReferenceResolution = "keep" | "fit";
 export type RadianceMediaKind =
   | "reference"
   | "keyframe"
@@ -168,6 +169,8 @@ export interface RadianceGenerationController {
   parameters: Record<string, unknown>;
   overriddenParameters: Record<string, unknown>;
   references: RadianceReferenceInput[];
+  preparedFiles: ReadonlyMap<string, File>;
+  referenceResolution: RadianceReferenceResolution;
   queue: RadianceQueueStatus;
   jobs: RadianceGenerationJob[];
   activeJob: RadianceGenerationJob | null;
@@ -184,6 +187,8 @@ export interface RadianceGenerationController {
   setParameter: (name: string, value: unknown) => void;
   clearParameter: (name: string) => void;
   setReferences: (references: RadianceReferenceInput[]) => void;
+  setPreparedFile: (assetId: string, file: File) => void;
+  setReferenceResolution: (value: RadianceReferenceResolution) => void;
   refreshCapabilities: (options?: { loadModel?: boolean }) => Promise<void>;
   generate: () => Promise<string | null>;
   cancel: (generationId: string) => Promise<void>;

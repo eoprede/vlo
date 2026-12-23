@@ -586,6 +586,7 @@ function RadianceGenerationPanelView({
               operation={controller.operation}
               references={controller.references}
               onChange={controller.setReferences}
+              onPreparedFile={controller.setPreparedFile}
             />
           </PanelSection>
           {basicParameters.length > 0 ? (
@@ -601,42 +602,60 @@ function RadianceGenerationPanelView({
               ))}
             </PanelSection>
           ) : null}
-          {advancedParameters.length > 0 ? (
-            <Accordion
-              expanded={advancedOpen}
-              onChange={(_, expanded) => setAdvancedOpen(expanded)}
-              disableGutters
-              sx={{
-                border: "1px solid",
-                borderColor: "divider",
-                borderRadius: 1,
-                "&:before": { display: "none" },
-              }}
+          <Accordion
+            expanded={advancedOpen}
+            onChange={(_, expanded) => setAdvancedOpen(expanded)}
+            disableGutters
+            sx={{
+              border: "1px solid",
+              borderColor: "divider",
+              borderRadius: 1,
+              "&:before": { display: "none" },
+            }}
+          >
+            <AccordionSummary
+              expandIcon={<ExpandMoreIcon />}
+              aria-controls="radiance-advanced-controls"
+              id="radiance-advanced-controls-header"
             >
-              <AccordionSummary
-                expandIcon={<ExpandMoreIcon />}
-                aria-controls="radiance-advanced-controls"
-                id="radiance-advanced-controls-header"
-              >
-                <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-                  Advanced
-                </Typography>
-              </AccordionSummary>
-              <AccordionDetails data-testid="radiance-advanced-controls">
-                {advancedOpen
-                  ? advancedParameters.map((definition) => (
-                      <CapabilityParameterControl
-                        key={`${activeManifest.model}:${definition.name}`}
-                        definition={definition}
-                        parameters={controller.parameters}
-                        onChange={controller.setParameter}
-                        onClear={controller.clearParameter}
-                      />
-                    ))
-                  : null}
-              </AccordionDetails>
-            </Accordion>
-          ) : null}
+              <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                Advanced
+              </Typography>
+            </AccordionSummary>
+            <AccordionDetails data-testid="radiance-advanced-controls">
+              {advancedOpen ? (
+                <>
+                  <FormControl fullWidth size="small" sx={{ mb: 1.5 }}>
+                    <InputLabel id="radiance-reference-resolution-label">
+                      Reference resolution
+                    </InputLabel>
+                    <Select
+                      labelId="radiance-reference-resolution-label"
+                      label="Reference resolution"
+                      value={controller.referenceResolution}
+                      onChange={(event) =>
+                        controller.setReferenceResolution(
+                          event.target.value as "keep" | "fit",
+                        )
+                      }
+                    >
+                      <MenuItem value="keep">Keep original</MenuItem>
+                      <MenuItem value="fit">Fit to output size</MenuItem>
+                    </Select>
+                  </FormControl>
+                  {advancedParameters.map((definition) => (
+                    <CapabilityParameterControl
+                      key={`${activeManifest.model}:${definition.name}`}
+                      definition={definition}
+                      parameters={controller.parameters}
+                      onChange={controller.setParameter}
+                      onClear={controller.clearParameter}
+                    />
+                  ))}
+                </>
+              ) : null}
+            </AccordionDetails>
+          </Accordion>
         </>
       )}
       <Button

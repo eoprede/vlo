@@ -2,12 +2,17 @@ import { useId, useState } from "react";
 import {
   Box,
   Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   FormControl,
   IconButton,
   InputLabel,
   MenuItem,
   Popover,
   Select,
+  Slider,
   Typography,
 } from "@mui/material";
 import { styled } from "@mui/material/styles";
@@ -16,7 +21,11 @@ import GradientIcon from "@mui/icons-material/Gradient";
 import ImageIcon from "@mui/icons-material/Image";
 import MovieIcon from "@mui/icons-material/Movie";
 import MusicNoteIcon from "@mui/icons-material/MusicNote";
+import { mediaSecondsToTick } from "../../../core/time";
 import { useAssetStore } from "../../userAssets";
+import { extractAssetRangeFile } from "../../userAssets/services/AssetExtractionService";
+import { makePreparedAssetId } from "../radiance/mediaPrep";
+import { FramePickerDialog } from "./FramePickerDialog";
 import { referenceSlotsForOperation } from "../radiance/capabilities";
 import type { RadianceReferenceSlot } from "../radiance/capabilities";
 import type {
@@ -31,6 +40,9 @@ export interface RadianceMediaSlotsProps {
   operation: RadianceOperation;
   references: RadianceReferenceInput[];
   onChange: (references: RadianceReferenceInput[]) => void;
+  onPreparedFile?: (assetId: string, file: File) => void;
+  captureFrame?: (asset: Asset, tick: number) => Promise<File>;
+  extractRange?: (asset: Asset, startTicks: number, endTicks: number) => Promise<File>;
 }
 
 const SlotGrid = styled(Box, {
@@ -94,8 +106,8 @@ export function acceptsAssetForSlot(asset: Asset, slot: RadianceReferenceSlot): 
   if (slot.kind === "reference") {
     if (slot.family === "video") return asset.type === "video";
     if (slot.family === "audio") return asset.type === "audio";
-    // The image slot also takes videos for now: Task 9 turns a dropped
-    // video into a frame picker instead of storing it as a plain reference.
+    // The image slot also takes videos: a dropped video opens the frame
+    // picker and commits a prepared still instead of a plain reference.
     return asset.type === "image" || asset.type === "video";
   }
   if (slot.kind === "song_guide") return asset.type === "audio";
@@ -108,19 +120,44 @@ function assetFamily(asset: Asset | undefined): "image" | "video" | "audio" {
   return "image";
 }
 
+/** Image-kind slots take a video by capturing a frame from it. */
+function isImageSlot(slot: RadianceReferenceSlot): boolean {
+  if (slot.kind === "reference") return slot.family === "image";
+  return slot.kind !== "song_guide";
+}
+
+/**
+ * Family-aware slot membership: a `reference` belongs to the grid for its
+ * asset's family (prepared IDs have no asset and default to the image grid),
+ * so the same asset may appear once per family and each grid's limit counts
+ * only its own family.
+ */
+function referenceBelongsToSlot(
+  reference: RadianceReferenceInput,
+  slot: RadianceReferenceSlot,
+  assetsById: ReadonlyMap<string, Asset>,
+): boolean {
+  if (reference.mediaKind !== slot.kind) return false;
+  if (slot.kind !== "reference" || slot.family === null) return true;
+  return assetFamily(assetsById.get(reference.assetId)) === slot.family;
+}
+
 function slotForReference(
   reference: RadianceReferenceInput,
   slots: readonly RadianceReferenceSlot[],
   assetsById: ReadonlyMap<string, Asset>,
 ): RadianceReferenceSlot | undefined {
-  if (reference.mediaKind !== "reference") {
-    return slots.find((slot) => slot.kind === reference.mediaKind);
-  }
-  const family = assetFamily(assetsById.get(reference.assetId));
-  return (
-    slots.find((slot) => slot.kind === "reference" && slot.family === family) ??
-    slots.find((slot) => slot.kind === "reference")
-  );
+  return slots.find((slot) => referenceBelongsToSlot(reference, slot, assetsById));
+}
+
+async function resolveAssetFile(asset: Asset): Promise<File> {
+  if (asset.file) return asset.file;
+  const response = await fetch(asset.src);
+  if (!response.ok) throw new Error(`Failed to read asset ${asset.id}`);
+  const blob = await response.blob();
+  return new File([blob], asset.name, {
+    type: blob.type || (asset.type === "video" ? "video/mp4" : "image/png"),
+  });
 }
 
 function previewSource(asset: Asset | undefined): string | null {
@@ -143,6 +180,8 @@ interface MediaSlotTileProps {
   onMove: (entry: SlotEntry, direction: -1 | 1) => void;
   onRemove: (index: number) => void;
   onSetPosition: (index: number, position: "first" | "last") => void;
+  onCaptureFrame?: (entry: SlotEntry) => void;
+  onTrim?: (entry: SlotEntry) => void;
 }
 
 function MediaSlotTile({
@@ -154,6 +193,8 @@ function MediaSlotTile({
   onMove,
   onRemove,
   onSetPosition,
+  onCaptureFrame,
+  onTrim,
 }: MediaSlotTileProps) {
   const labelId = useId();
   const name = asset?.name || entry.reference.assetId;
@@ -225,7 +266,116 @@ function MediaSlotTile({
           ×
         </IconButton>
       </Box>
+      {asset?.type === "video" && onCaptureFrame ? (
+        <Button size="small" onClick={() => onCaptureFrame(entry)}>
+          Capture frame…
+        </Button>
+      ) : null}
+      {slot.kind === "reference" && slot.family === "video" && asset?.type === "video" && onTrim ? (
+        <Button size="small" onClick={() => onTrim(entry)}>
+          Trim fragment…
+        </Button>
+      ) : null}
     </MediaTile>
+  );
+}
+
+interface TrimFragmentDialogProps {
+  open: boolean;
+  asset: Asset;
+  onClose: () => void;
+  onCommit: (file: File) => void | Promise<void>;
+  extractRange?: (asset: Asset, startTicks: number, endTicks: number) => Promise<File>;
+  durationTicks?: number;
+}
+
+const FALLBACK_TRIM_DURATION_TICKS = 96_000;
+
+function TrimFragmentDialog({
+  open,
+  asset,
+  onClose,
+  onCommit,
+  extractRange,
+  durationTicks,
+}: TrimFragmentDialogProps) {
+  const maxTick =
+    durationTicks ??
+    (typeof asset.duration === "number" && Number.isFinite(asset.duration) && asset.duration > 0
+      ? mediaSecondsToTick(asset.duration)
+      : FALLBACK_TRIM_DURATION_TICKS);
+  const [startTicks, setStartTicks] = useState(0);
+  const [endTicks, setEndTicks] = useState(maxTick);
+  const [isExtracting, setIsExtracting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleCommit(): Promise<void> {
+    if (endTicks <= startTicks) {
+      setError("Select a non-empty range to extract.");
+      return;
+    }
+    setIsExtracting(true);
+    setError(null);
+    try {
+      const file = extractRange
+        ? await extractRange(asset, startTicks, endTicks)
+        : await extractAssetRangeFile(
+            { sourceFile: await resolveAssetFile(asset), mediaType: "video" },
+            startTicks,
+            endTicks,
+          );
+      await onCommit(file);
+      onClose();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Trim failed");
+    } finally {
+      setIsExtracting(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>Trim fragment from {asset.name}</DialogTitle>
+      <DialogContent>
+        <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5, pt: 1 }}>
+          <Typography variant="caption" color="text.secondary">
+            Start tick
+          </Typography>
+          <Slider
+            aria-label="Trim start"
+            value={startTicks}
+            min={0}
+            max={Math.max(1, maxTick)}
+            step={1}
+            onChange={(_, value) => setStartTicks(Array.isArray(value) ? value[0] : value)}
+          />
+          <Typography variant="caption" color="text.secondary">
+            End tick
+          </Typography>
+          <Slider
+            aria-label="Trim end"
+            value={endTicks}
+            min={0}
+            max={Math.max(1, maxTick)}
+            step={1}
+            onChange={(_, value) => setEndTicks(Array.isArray(value) ? value[0] : value)}
+          />
+          {error ? (
+            <Typography role="alert" variant="caption" color="error">
+              {error}
+            </Typography>
+          ) : null}
+        </Box>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose} disabled={isExtracting}>
+          Cancel
+        </Button>
+        <Button variant="contained" onClick={() => void handleCommit()} disabled={isExtracting}>
+          {isExtracting ? "Extracting…" : "Extract fragment"}
+        </Button>
+      </DialogActions>
+    </Dialog>
   );
 }
 
@@ -235,10 +385,26 @@ interface MediaSlotGridProps {
   assets: readonly Asset[];
   references: RadianceReferenceInput[];
   onChange: (references: RadianceReferenceInput[]) => void;
+  onPreparedFile?: (assetId: string, file: File) => void;
+  captureFrame?: (asset: Asset, tick: number) => Promise<File>;
+  extractRange?: (asset: Asset, startTicks: number, endTicks: number) => Promise<File>;
 }
 
-function MediaSlotGrid({ slot, entries, assets, references, onChange }: MediaSlotGridProps) {
+function MediaSlotGrid({
+  slot,
+  entries,
+  assets,
+  references,
+  onChange,
+  onPreparedFile,
+  captureFrame,
+  extractRange,
+}: MediaSlotGridProps) {
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
+  const [framePickerAsset, setFramePickerAsset] = useState<Asset | null>(null);
+  const [framePickerEntryIndex, setFramePickerEntryIndex] = useState<number | null>(null);
+  const [trimAsset, setTrimAsset] = useState<Asset | null>(null);
+  const [trimEntryIndex, setTrimEntryIndex] = useState<number | null>(null);
   const label = slotLabel(slot);
   const atLimit = slot.limit !== null && entries.length >= slot.limit;
   const assetsById = new Map(assets.map((asset) => [asset.id, asset]));
@@ -247,18 +413,48 @@ function MediaSlotGrid({ slot, entries, assets, references, onChange }: MediaSlo
       acceptsAssetForSlot(asset, slot) &&
       !references.some(
         (reference) =>
-          reference.mediaKind === slot.kind && reference.assetId === asset.id,
+          referenceBelongsToSlot(reference, slot, assetsById) &&
+          reference.assetId === asset.id,
       ),
   );
+
+  function commitPreparedReference(file: File, entryIndex: number | null): void {
+    const preparedId = makePreparedAssetId();
+    onPreparedFile?.(preparedId, file);
+    if (entryIndex === null) {
+      onChange([
+        ...references,
+        {
+          assetId: preparedId,
+          mediaKind: slot.kind,
+          ...(slot.kind === "keyframe" ? { position: "first" as const } : {}),
+        },
+      ]);
+      return;
+    }
+    onChange(
+      references.map((reference, candidate) =>
+        candidate === entryIndex ? { ...reference, assetId: preparedId } : reference,
+      ),
+    );
+  }
 
   function addAsset(asset: Asset): void {
     if (atLimit || !acceptsAssetForSlot(asset, slot)) return;
     if (
       references.some(
         (reference) =>
-          reference.mediaKind === slot.kind && reference.assetId === asset.id,
+          referenceBelongsToSlot(reference, slot, assetsById) &&
+          reference.assetId === asset.id,
       )
     ) {
+      return;
+    }
+    // A video on an image-kind slot becomes a captured still, not a plain
+    // video reference, so it lands in this (image) grid by prepared ID.
+    if (asset.type === "video" && isImageSlot(slot)) {
+      setFramePickerEntryIndex(null);
+      setFramePickerAsset(asset);
       return;
     }
     const reference: RadianceReferenceInput = {
@@ -343,6 +539,20 @@ function MediaSlotGrid({ slot, entries, assets, references, onChange }: MediaSlo
             onMove={move}
             onRemove={removeAt}
             onSetPosition={setPosition}
+            onCaptureFrame={(entry) => {
+              const asset = assetsById.get(entry.reference.assetId);
+              if (asset?.type === "video") {
+                setFramePickerEntryIndex(entry.index);
+                setFramePickerAsset(asset);
+              }
+            }}
+            onTrim={(entry) => {
+              const asset = assetsById.get(entry.reference.assetId);
+              if (asset?.type === "video") {
+                setTrimEntryIndex(entry.index);
+                setTrimAsset(asset);
+              }
+            }}
           />
         ))}
         {entries.length === 0 ? (
@@ -381,6 +591,34 @@ function MediaSlotGrid({ slot, entries, assets, references, onChange }: MediaSlo
           )}
         </Box>
       </Popover>
+      {framePickerAsset ? (
+        <FramePickerDialog
+          open
+          asset={framePickerAsset}
+          captureFrame={captureFrame}
+          onClose={() => {
+            setFramePickerAsset(null);
+            setFramePickerEntryIndex(null);
+          }}
+          onCapture={(file) => {
+            commitPreparedReference(file, framePickerEntryIndex);
+          }}
+        />
+      ) : null}
+      {trimAsset ? (
+        <TrimFragmentDialog
+          open
+          asset={trimAsset}
+          extractRange={extractRange}
+          onClose={() => {
+            setTrimAsset(null);
+            setTrimEntryIndex(null);
+          }}
+          onCommit={(file) => {
+            commitPreparedReference(file, trimEntryIndex);
+          }}
+        />
+      ) : null}
     </Box>
   );
 }
@@ -390,6 +628,9 @@ export function RadianceMediaSlots({
   operation,
   references,
   onChange,
+  onPreparedFile,
+  captureFrame,
+  extractRange,
 }: RadianceMediaSlotsProps) {
   const assets = useAssetStore((state) => state.assets);
   const slots = referenceSlotsForOperation(manifest, operation);
@@ -410,6 +651,9 @@ export function RadianceMediaSlots({
             assets={assets}
             references={references}
             onChange={onChange}
+            onPreparedFile={onPreparedFile}
+            captureFrame={captureFrame}
+            extractRange={extractRange}
           />
         );
       })}
