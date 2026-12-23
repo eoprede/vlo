@@ -22,7 +22,6 @@ import { useEditorFocusReconciler } from "../features/editorFocus";
 import { EditorLayout } from "./layout/EditorLayout";
 import { EditorStageServicesContext } from "./layout/editorStageServices";
 import { declareEditorStageSurfaces } from "./layout/editorStageSurfaces";
-import { HighVramWorkflowPrompt } from "./layout/HighVramWorkflowPrompt";
 import { EditorLeftSidebar } from "./layout/EditorLeftSidebar";
 import { EditorTopBar } from "./layout/EditorTopBar";
 import { RightSidebarPanel } from "./layout/RightSidebarPanel";
@@ -209,7 +208,6 @@ export function Editor() {
       <AssetDragOverlay />
       <TransformationDragOverlay />
       <TransitionDragOverlay />
-      <HighVramWorkflowPrompt />
       <MiniEditorModal />
     </DndContext>
   );

@@ -386,8 +386,8 @@ export function ModelDownloadPanel({
                         sx={{ color: "info.light", display: "block", mb: 0.5 }}
                       >
                         {isQueued
-                          ? "Queued in another workflow"
-                          : "Downloading in another workflow"}
+                          ? "Queued in another panel"
+                          : "Downloading in another panel"}
                       </Typography>
                     ) : null}
                     {isQueued ? (

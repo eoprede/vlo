@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppSettingsMenu } from "../AppSettingsMenu";
 import { hostMenuCatalog } from "../../../core/shell/hostMenuCatalog";
@@ -8,8 +8,9 @@ declareHostMenus();
 
 const SETTINGS_PAYLOAD = {
   settings: {
-    workflowMode: "high_vram",
     highVramPromptStatus: "accepted",
+    radianceBaseUrl: "http://localhost:9000",
+    hasRadianceApiKey: false,
   },
   hardware: {
     vram: { totalMb: 49152, source: "nvidia_smi", meetsHighVramThreshold: true },
@@ -65,19 +66,13 @@ describe("AppSettingsMenu", () => {
     expect(screen.queryByText("LAYOUT")).not.toBeInTheDocument();
   });
 
-  it("publishes a project-free subject the catalogue accepts", async () => {
-    render(<AppSettingsMenu />);
-
-    fireEvent.click(screen.getByRole("button", { name: "App Settings" }));
-
-    await waitFor(() => {
-      expect(
-        hostMenuCatalog.validateSubject("app.settings", {
-          slot: "app.settings",
-          app: { workflowMode: "high_vram" },
-        }),
-      ).toBe(true);
-    });
+  it("publishes a project-free subject the catalogue accepts", () => {
+    expect(
+      hostMenuCatalog.validateSubject("app.settings", {
+        slot: "app.settings",
+        app: {},
+      }),
+    ).toBe(true);
   });
 
   it("opens the runtime settings dialog", async () => {

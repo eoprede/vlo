@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { IconButton, Tooltip } from "@mui/material";
 import SettingsIcon from "@mui/icons-material/Settings";
 import ExtensionIcon from "@mui/icons-material/Extension";
@@ -6,8 +6,6 @@ import SettingsApplicationsIcon from "@mui/icons-material/SettingsApplications";
 import { AppMenu } from "../../core/shell/AppMenu";
 import type { HostMenuItemDescriptor } from "../../core/shell/menuDescriptors";
 import type { HostMenuSubject } from "../../core/shell/hostMenus";
-import { getRuntimeSettings } from "../../services/runtimeApi";
-import type { WorkflowMode } from "../../types/RuntimeStatus";
 import { ExtensionManagerDialog } from "../../features/extensions";
 import { RuntimeSettingsDialog } from "./RuntimeSettingsDialog";
 import { subscribeOpenRuntimeSettings } from "../../features/generation/radiance/settingsEvents";
@@ -20,16 +18,15 @@ const GROUP_LABELS: Readonly<Record<string, string>> = {
 /**
  * Install-wide settings, hosted on the project landing page.
  *
- * These outlive any single project: workflow mode and runtime preferences
- * persist to `app_settings.json` next to the backend, and
- * extensions activate at page load. Project-scoped settings live in the
- * editor's `ProjectSettingsMenu` instead.
+ * These outlive any single project: runtime preferences persist to
+ * `app_settings.json` next to the backend, and extensions activate at page
+ * load. Project-scoped settings live in the editor's `ProjectSettingsMenu`
+ * instead.
  */
 export function AppSettingsMenu() {
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   const [extensionManagerOpen, setExtensionManagerOpen] = useState(false);
   const [runtimeSettingsOpen, setRuntimeSettingsOpen] = useState(false);
-  const [workflowMode, setWorkflowMode] = useState<WorkflowMode>("default");
   const open = Boolean(anchorEl);
 
   useEffect(
@@ -37,30 +34,10 @@ export function AppSettingsMenu() {
     [],
   );
 
-  // Refreshed whenever the menu opens so the subject reflects edits made in the
-  // dialog; the landing page has no runtime-status poll of its own.
-  useEffect(() => {
-    if (!open) return;
-
-    const controller = new AbortController();
-    void getRuntimeSettings({ signal: controller.signal })
-      .then((payload) => {
-        setWorkflowMode(payload.settings.workflowMode);
-      })
-      .catch(() => {
-        // The menu stays usable when the optional local-runtime API is absent.
-      });
-
-    return () => controller.abort();
-  }, [open]);
-
-  const subject = useMemo<HostMenuSubject<"app.settings">>(
-    () => ({
-      slot: "app.settings",
-      app: { workflowMode },
-    }),
-    [workflowMode],
-  );
+  const subject: HostMenuSubject<"app.settings"> = {
+    slot: "app.settings",
+    app: {},
+  };
 
   const items: HostMenuItemDescriptor[] = [
     {

@@ -3,10 +3,8 @@ export type BackendRuntimeStatus = "ok";
 export type Sam2RuntimeStatus = "available" | "unavailable";
 /** @deprecated Use {@link RuntimeCapability} and its `canAttempt` field. */
 export type SamAudioRuntimeStatus = "available" | "unavailable";
-export type WorkflowMode = "default" | "high_vram";
 export type HighVramPromptStatus = "accepted" | "declined";
 export interface RuntimeSettings {
-  workflowMode: WorkflowMode;
   highVramPromptStatus: HighVramPromptStatus | null;
   radianceBaseUrl: string;
   hasRadianceApiKey: boolean;
@@ -32,7 +30,6 @@ export interface RuntimeSettingsPayload {
 }
 
 export interface RuntimeSettingsPatch {
-  workflowMode?: WorkflowMode;
   highVramPromptStatus?: HighVramPromptStatus;
   radianceBaseUrl?: string;
   radianceApiKey?: string | null;

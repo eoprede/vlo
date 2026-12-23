@@ -74,7 +74,7 @@ describe("Wave 3 host menu subjects", () => {
       "app.settings",
       {
         slot: "app.settings",
-        app: { workflowMode: "high_vram" },
+        app: {},
       },
     ],
     [
@@ -112,13 +112,13 @@ describe("Wave 3 host menu subjects", () => {
     expect(
       hostMenuCatalog.validateSubject("app.settings", {
         slot: "app.settings",
-        app: { workflowMode: "default" },
+        app: {},
       }),
     ).toBe(true);
     expect(
       hostMenuCatalog.validateSubject("app.settings", {
         slot: "app.project.settings",
-        app: { workflowMode: "default" },
+        app: {},
       }),
     ).toBe(false);
   });

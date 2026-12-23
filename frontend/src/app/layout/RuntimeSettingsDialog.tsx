@@ -7,10 +7,6 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  FormControl,
-  InputLabel,
-  MenuItem,
-  Select,
   Tab,
   Tabs,
   TextField,
@@ -20,7 +16,6 @@ import { RuntimeDiagnosticsPanel } from "../../features/runtimeCapabilities";
 import type {
   RuntimeSettingsPatch,
   RuntimeSettingsPayload,
-  WorkflowMode,
 } from "../../types/RuntimeStatus";
 import {
   getRuntimeSettings,
@@ -74,7 +69,6 @@ export function RuntimeSettingsDialog({
   onClose,
 }: RuntimeSettingsDialogProps) {
   const [payload, setPayload] = useState<RuntimeSettingsPayload | null>(null);
-  const [workflowMode, setWorkflowMode] = useState<WorkflowMode>("default");
   const [radianceBaseUrl, setRadianceBaseUrl] = useState("");
   const [hasRadianceApiKey, setHasRadianceApiKey] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState("");
@@ -101,7 +95,6 @@ export function RuntimeSettingsDialog({
     void getRuntimeSettings({ signal: controller.signal })
       .then((nextPayload) => {
         setPayload(nextPayload);
-        setWorkflowMode(nextPayload.settings.workflowMode);
         setRadianceBaseUrl(nextPayload.settings.radianceBaseUrl ?? "");
         setHasRadianceApiKey(nextPayload.settings.hasRadianceApiKey === true);
       })
@@ -157,12 +150,9 @@ export function RuntimeSettingsDialog({
     setSaving(true);
     setError(null);
     try {
-      // Post only edited fields: an untouched workflow mode or blank key
-      // must not overwrite what the backend already holds.
+      // Post only edited fields: a blank key must not overwrite what the
+      // backend already holds.
       const patch: RuntimeSettingsPatch = {};
-      if (payload && workflowMode !== payload.settings.workflowMode) {
-        patch.workflowMode = workflowMode;
-      }
       if (payload && radianceBaseUrl.trim() !== (payload.settings.radianceBaseUrl ?? "")) {
         patch.radianceBaseUrl = radianceBaseUrl.trim();
       }
@@ -211,20 +201,6 @@ export function RuntimeSettingsDialog({
           }}
         >
           {error ? <Alert severity="error">{error}</Alert> : null}
-          <FormControl fullWidth size="small" disabled={loading || saving}>
-            <InputLabel id="workflow-mode-label">Workflow mode</InputLabel>
-            <Select
-              labelId="workflow-mode-label"
-              label="Workflow mode"
-              value={workflowMode}
-              onChange={(event) =>
-                setWorkflowMode(event.target.value as WorkflowMode)
-              }
-            >
-              <MenuItem value="default">Default</MenuItem>
-              <MenuItem value="high_vram">High VRAM</MenuItem>
-            </Select>
-          </FormControl>
           <Box>
             <Typography variant="caption" color="text.secondary">
               Detected VRAM

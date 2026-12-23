@@ -34,7 +34,7 @@ describe("getRuntimeStatus", () => {
 
   it("fetches runtime settings with an abort signal", async () => {
     const settings = {
-      settings: { workflowMode: "default" },
+      settings: { radianceBaseUrl: "http://localhost:9000", hasRadianceApiKey: false },
       hardware: { vram: { totalMb: null } },
       recommendations: { shouldPromptForHighVram: false },
     };
@@ -52,7 +52,7 @@ describe("getRuntimeStatus", () => {
 
   it("patches runtime settings", async () => {
     const payload = {
-      settings: { workflowMode: "high_vram" },
+      settings: { radianceBaseUrl: "http://localhost:9000", hasRadianceApiKey: true },
       hardware: { vram: { totalMb: 49152 } },
       recommendations: { shouldPromptForHighVram: false },
     };
@@ -60,14 +60,14 @@ describe("getRuntimeStatus", () => {
     const fetchMock = stubFetch(response);
 
     await expect(
-      updateRuntimeSettings({ workflowMode: "high_vram" }),
+      updateRuntimeSettings({ radianceBaseUrl: "http://localhost:9000" }),
     ).resolves.toEqual(payload);
     expect(fetchMock).toHaveBeenCalledWith("/app/settings", {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ workflowMode: "high_vram" }),
+      body: JSON.stringify({ radianceBaseUrl: "http://localhost:9000" }),
     });
   });
 

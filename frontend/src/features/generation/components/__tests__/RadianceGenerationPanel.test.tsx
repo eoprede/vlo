@@ -12,8 +12,6 @@ import { generationPanelSectionRegistry } from "../../services/GenerationPanelSe
 import { generationSessionService } from "../../services/GenerationSessionService";
 import { useGenerationInputsDraft } from "../../draft/useGenerationInputsDraft";
 import { GenerationInputsDraftFields } from "../GenerationInputsDraftFields";
-import { useGenerationStore } from "../../useGenerationStore";
-import { createDefaultWorkflowRules } from "../../services/workflowRules";
 import { useAssetStore } from "../../../userAssets";
 import { extensionUiSlotRegistry } from "../../../extensions/ui/publicApi";
 import type { Asset } from "../../../../types/Asset";
@@ -444,7 +442,7 @@ describe("RadianceGenerationPanel", () => {
     }
   });
 
-  it("preserves UI-only slots and workflow-selected section metadata", () => {
+  it("preserves UI-only slots and registry-only section metadata", () => {
     const renderHost = vi.fn(() => <div>Selected host</div>);
     const providerRegistration = generationPanelSectionRegistry.register({
       providerId: "example.host",
@@ -475,39 +473,23 @@ describe("RadianceGenerationPanel", () => {
         kind: "trusted-react",
         component: () => <div>Timeline only</div>,
       });
-    useGenerationStore.getState().setActiveWorkflowRules(
-      createDefaultWorkflowRules({
-        sections: [
-          {
-            id: "prompts",
-            title: "Selected title",
-            order: 7,
-            extension: {
-              extension_id: "example.host",
-              contribution_id: "host-section",
-              config: { answer: 42 },
-            },
-          },
-        ],
-      }),
-    );
     try {
       render(<RadianceGenerationPanel controller={makeController()} />);
       expect(screen.getAllByText("UI only")).toHaveLength(1);
       expect(screen.queryByText("Timeline only")).not.toBeInTheDocument();
-      expect(screen.getByText("Selected title")).toBeInTheDocument();
+      expect(screen.getByText("Selected host")).toBeInTheDocument();
       expect(renderHost).toHaveBeenCalledTimes(1);
       expect(renderHost).toHaveBeenCalledWith(
         expect.objectContaining({
-          sectionId: "prompts",
-          config: { answer: 42 },
+          sectionId: "host-section",
+          workflowId: "model-a",
+          config: {},
         }),
       );
     } finally {
       providerRegistration.dispose();
       uiRegistration.dispose();
       unrelatedRegistration.dispose();
-      useGenerationStore.getState().setActiveWorkflowRules(null);
     }
   });
 
@@ -526,17 +508,11 @@ describe("RadianceGenerationPanel", () => {
         kind: "trusted-react",
         component: () => <div>UI only</div>,
       });
-    useGenerationStore.getState().setActiveWorkflowRules(
-      createDefaultWorkflowRules({
-        sections: [{ id: "prompts", title: "Empty section" }],
-      }),
-    );
     try {
       render(<RadianceGenerationPanel controller={makeController()} />);
       expect(screen.getAllByText("UI only")).toHaveLength(1);
     } finally {
       uiRegistration.dispose();
-      useGenerationStore.getState().setActiveWorkflowRules(null);
     }
   });
 

@@ -127,38 +127,24 @@ export interface DownloadProgressEvent {
 }
 
 export async function getAvailableModels(options: {
-  workflowId?: string;
-  /** Active editor graph. Authoritative when set: it covers workflows opened
-   * in the ComfyUI editor (no file on disk) and saved workflows whose on-disk
-   * copy is stale. The backend still enforces its own model URL allow-list. */
+  /** Active editor graph. The backend still enforces its own model URL
+   * allow-list. */
   workflowGraph?: Record<string, unknown> | null;
 } = {}): Promise<AvailableModelsResponse> {
-  const fallbackMessage = options.workflowId
-    ? "Unable to load model download options"
-    : "Unable to load SAM2 model list";
+  const fallbackMessage = "Unable to load SAM2 model list";
 
   if (options.workflowGraph) {
     const response = await fetch(`${DOWNLOADS_API}/models`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        workflowId: options.workflowId,
         workflowGraph: options.workflowGraph,
       }),
     });
     return parseJsonResponse<AvailableModelsResponse>(response, fallbackMessage);
   }
 
-  const params = new URLSearchParams();
-  if (options.workflowId) {
-    params.set("workflowId", options.workflowId);
-  }
-
-  const url =
-    params.size > 0
-      ? `${DOWNLOADS_API}/models?${params.toString()}`
-      : `${DOWNLOADS_API}/models`;
-  const response = await fetch(url);
+  const response = await fetch(`${DOWNLOADS_API}/models`);
   return parseJsonResponse<AvailableModelsResponse>(response, fallbackMessage);
 }
 
@@ -166,7 +152,6 @@ export async function startModelDownload(
   modelType: string,
   modelKey: string,
   options: {
-    workflowId?: string;
     hfToken?: string;
     workflowGraph?: Record<string, unknown> | null;
   } = {},
@@ -174,7 +159,6 @@ export async function startModelDownload(
   const body: Record<string, unknown> = {
     modelType,
     modelKey,
-    workflowId: options.workflowId,
   };
   if (options.hfToken) {
     body.hfToken = options.hfToken;
@@ -198,7 +182,6 @@ export async function startModelDownloadBatch(
   modelType: string,
   modelKeys: string[],
   options: {
-    workflowId?: string;
     hfToken?: string;
     workflowGraph?: Record<string, unknown> | null;
   } = {},
@@ -206,7 +189,6 @@ export async function startModelDownloadBatch(
   const body: Record<string, unknown> = {
     modelType,
     modelKeys,
-    workflowId: options.workflowId,
   };
   if (options.hfToken) {
     body.hfToken = options.hfToken;

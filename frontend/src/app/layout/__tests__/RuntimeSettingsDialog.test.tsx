@@ -10,7 +10,6 @@ const NEW_URL = "http://localhost:9000";
 function settingsPayload(overrides: Record<string, unknown> = {}) {
   return {
     settings: {
-      workflowMode: "default",
       highVramPromptStatus: null,
       radianceBaseUrl: SAVED_URL,
       hasRadianceApiKey: true,

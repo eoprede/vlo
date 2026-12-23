@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GenerationPanel } from "../../GenerationPanel";
 import { useRadianceGeneration } from "../../hooks/useRadianceGeneration";
@@ -9,13 +9,6 @@ import type { RadianceGenerationController } from "../../radiance/types";
 vi.mock("../../hooks/useRadianceGeneration", () => ({
   useRadianceGeneration: vi.fn(),
 }));
-
-function jsonResponse(payload: unknown): Response {
-  return new Response(JSON.stringify(payload), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
-}
 
 function makeController(): RadianceGenerationController {
   return {
@@ -64,43 +57,23 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("GenerationPanel workflow rules", () => {
-  it("loads the selected workflow into the production extension host", async () => {
+describe("GenerationPanel", () => {
+  it("renders the Radiance panel directly with no workflow select", () => {
     vi.mocked(useRadianceGeneration).mockReturnValue(makeController());
-    const fetchMock = vi.fn((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith("/workflows")) {
-        return Promise.resolve(
-          jsonResponse([{ id: "selected.json", name: "Selected workflow" }]),
-        );
-      }
-      if (url.includes("/workflows/selected.json/rules")) {
-        return Promise.resolve(
-          jsonResponse({
-            workflow_id: "selected.json",
-            rules: {
-              version: 3,
-              sections: [
-                {
-                  id: "prompts",
-                  title: "Loaded workflow section",
-                  order: 7,
-                  extension: {
-                    extension_id: "example.host",
-                    contribution_id: "host-section",
-                    config: { answer: 42 },
-                  },
-                },
-              ],
-            },
-            warnings: [],
-          }),
-        );
-      }
-      return Promise.reject(new Error(`Unexpected request: ${url}`));
-    });
+    const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
-    const renderHost = vi.fn(() => <div>Production host</div>);
+
+    render(<GenerationPanel />);
+
+    expect(screen.queryByRole("combobox", { name: "Workflow" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("radiance-generation-panel")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Model" })).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("mounts registry-only extension sections without workflow rules", async () => {
+    vi.mocked(useRadianceGeneration).mockReturnValue(makeController());
+    const renderHost = vi.fn(() => <div>Registry host</div>);
     const registration = generationPanelSectionRegistry.register({
       providerId: "example.host",
       contributionId: "host-section",
@@ -109,30 +82,16 @@ describe("GenerationPanel workflow rules", () => {
 
     try {
       render(<GenerationPanel />);
-      const workflowSelect = await screen.findByRole("combobox", {
-        name: "Workflow",
-      });
-      await waitFor(() => expect(workflowSelect).toBeEnabled());
-      fireEvent.mouseDown(workflowSelect);
-      fireEvent.click(
-        await screen.findByRole("option", { name: "Selected workflow" }),
-      );
 
-      expect(
-        await screen.findByText("Loaded workflow section"),
-      ).toBeInTheDocument();
+      expect(await screen.findByText("Registry host")).toBeInTheDocument();
       await waitFor(() =>
         expect(renderHost).toHaveBeenCalledWith(
           expect.objectContaining({
-            sectionId: "prompts",
-            workflowId: "selected.json",
-            config: { answer: 42 },
+            sectionId: "host-section",
+            workflowId: "model-a",
+            config: {},
           }),
         ),
-      );
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining("/workflows/selected.json/rules"),
-        expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
     } finally {
       registration.dispose();

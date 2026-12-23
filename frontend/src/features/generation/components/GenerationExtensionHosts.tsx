@@ -1,14 +1,9 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { GenerationInputs } from "./GenerationInputs";
 import { generationPanelSectionRegistry } from "../services/GenerationPanelSectionRegistry";
-import {
-  createDefaultWorkflowRules,
-  type WorkflowRules,
-  type WorkflowSection,
-} from "../services/workflowRules";
+import type { WorkflowSection } from "../services/workflowRules";
 import { generationSessionService } from "../services/GenerationSessionService";
 import type { GenerationSessionHost } from "../services/generationSessionTypes";
-import { useGenerationStore } from "../useGenerationStore";
 import { useAssetStore } from "../../userAssets";
 import {
   anchorSegment,
@@ -32,12 +27,8 @@ const noop = () => undefined;
 /** Mount extension bodies and publish the native generation session. */
 export function GenerationExtensionHosts({
   controller,
-  workflowId,
-  workflowRules,
 }: {
   controller: RadianceGenerationController;
-  workflowId?: string | null;
-  workflowRules?: WorkflowRules | null;
 }) {
   const revision = useSyncExternalStore(
     subscribeToPanelSections,
@@ -49,13 +40,6 @@ export function GenerationExtensionHosts({
     getUiSlotRevision,
     getUiSlotRevision,
   );
-  const storedWorkflowRules = useGenerationStore(
-    (state) => state.activeWorkflowRules,
-  );
-  const activeWorkflowRules =
-    workflowRules === undefined ? storedWorkflowRules : workflowRules;
-  const resolvedWorkflowId =
-    workflowId === undefined ? controller.selectedModel || null : workflowId;
   const assets = useAssetStore((state) => state.assets);
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
@@ -73,15 +57,9 @@ export function GenerationExtensionHosts({
 
   useEffect(() => generationSessionService.mount(hostRef.current!), []);
 
-  const sections = useMemo<WorkflowSection[]>(() => {
-    const selected = activeWorkflowRules?.sections ?? [];
-    const selectedContributionIds = new Set(
-      selected.map((section) => section.extension?.contribution_id),
-    );
-    const providers = generationPanelSectionRegistry
-      .list()
-      .filter((provider) => !selectedContributionIds.has(provider.contributionId))
-      .map((provider) => ({
+  const sections = useMemo<WorkflowSection[]>(
+    () =>
+      generationPanelSectionRegistry.list().map((provider) => ({
         id: provider.contributionId,
         title: provider.contributionId,
         extension: {
@@ -89,16 +67,9 @@ export function GenerationExtensionHosts({
           contribution_id: provider.contributionId,
           config: {},
         },
-      }));
-    return [...selected, ...providers];
-  }, [activeWorkflowRules, revision]);
-
-  useEffect(() => {
-    if (activeWorkflowRules) return;
-    useGenerationStore.getState().setActiveWorkflowRules(
-      createDefaultWorkflowRules({ sections }),
-    );
-  }, [activeWorkflowRules, sections]);
+      })),
+    [revision],
+  );
 
   useEffect(() => {
     generationSessionService.publish(
@@ -132,7 +103,7 @@ export function GenerationExtensionHosts({
       <GenerationInputs
         inputs={[]}
         sections={sections}
-        workflowId={resolvedWorkflowId}
+        workflowId={controller.selectedModel || null}
         textValues={{}}
         onTextValueCommit={noop}
         mediaInputs={{}}

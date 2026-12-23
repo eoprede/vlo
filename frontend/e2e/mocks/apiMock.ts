@@ -6,7 +6,6 @@ import {
     BRIDGE_VERSION,
     REQUIRED_BRIDGE_CAPABILITIES,
 } from '../../src/features/generation/services/iframeBridgeClient';
-import { DEFAULT_GENERATION_WORKFLOW_MENU } from '../../src/features/generation/workflowMenu';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -517,7 +516,6 @@ export async function installApiMock(page: Page, options: ApiMockOptions = {}) {
             contentType: 'application/json',
             body: JSON.stringify({
                 settings: {
-                    workflowMode: 'default',
                     comfyuiUrl: defaultRuntimeStatus.comfyui.url,
                     comfyuiInstallDir: null,
                     comfyuiInstallVerification: null,
@@ -533,15 +531,6 @@ export async function installApiMock(page: Page, options: ApiMockOptions = {}) {
                     shouldPromptForComfyuiInstallDir: false,
                 },
             }),
-        });
-    });
-
-    await page.route('**/comfy/workflow/menu', async (route) => {
-        await route.fulfill({
-            status: 200,
-            contentType: 'application/json',
-            // The backend serves the packaged tree unless the user customised it.
-            body: JSON.stringify(DEFAULT_GENERATION_WORKFLOW_MENU),
         });
     });
 
