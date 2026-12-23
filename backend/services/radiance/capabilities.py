@@ -63,6 +63,9 @@ _STRING_TYPES = frozenset(
     {"string", "size", "aspect_ratio", "sampler", "schedule"}
 )
 _NUMERIC_TYPES = frozenset({"integer", "number"})
+# Media parameters may carry a count cap (e.g. max reference images) in
+# `maximum` even though their values are media, not numbers.
+_COUNTABLE_TYPES = frozenset({"image", "video", "audio", "mask", "reference"})
 
 
 def _get(
@@ -476,11 +479,11 @@ def _fallback_parameters(
         add("task", "enum", choices=tuple(task_choices))
 
         if max_ref_images:
-            add("ref_image", "reference")
+            add("ref_image", "reference", maximum=max_ref_images)
         if max_ref_videos:
-            add("ref_video", "video")
+            add("ref_video", "video", maximum=max_ref_videos)
         if max_ref_audios:
-            add("ref_audio", "audio")
+            add("ref_audio", "audio", maximum=max_ref_audios)
         if keyframes:
             add("first_frame", "image")
             add("last_frame", "image")
@@ -642,8 +645,10 @@ def _validate_parameter(parameter: RadianceParameterDefinition) -> None:
 
     minimum = parameter.minimum
     maximum = parameter.maximum
-    if parameter.data_type not in _NUMERIC_TYPES and (
-        minimum is not None or maximum is not None
+    if (
+        parameter.data_type not in _NUMERIC_TYPES
+        and parameter.data_type not in _COUNTABLE_TYPES
+        and (minimum is not None or maximum is not None)
     ):
         raise ValueError(f"parameter {parameter.name!r} has bounds on a non-numeric type")
     for label, bound in (("minimum", minimum), ("maximum", maximum)):

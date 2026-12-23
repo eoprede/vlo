@@ -5,7 +5,9 @@ export {
   isCoreParameter,
   isMediaParameter,
   referenceMediaFields,
+  referenceSlotsForOperation,
 } from "./capabilities";
+export type { RadianceReferenceSlot } from "./capabilities";
 export {
   canRegenerateRadianceAsset,
   radianceManifestForAsset,

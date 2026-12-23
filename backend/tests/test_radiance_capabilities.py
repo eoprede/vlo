@@ -287,6 +287,30 @@ def test_fallback_normalizes_video_flags_limits_and_media() -> None:
     validate_capability_manifest(manifest)
 
 
+def test_fallback_forwards_video_ref_caps_as_maximum() -> None:
+    manifest = normalize_capability_manifest(
+        "minimax-h3-ref2va",
+        {
+            "id": "minimax-h3-ref2va",
+            "capabilities": {
+                "video_generation": True,
+                "video_max_ref_images": 9,
+                "video_max_ref_videos": 4,
+                "video_max_ref_audios": 2,
+            },
+        },
+    )
+
+    parameters = {parameter.name: parameter for parameter in manifest.parameters}
+    assert parameters["ref_image"].data_type == "reference"
+    assert parameters["ref_image"].maximum == 9
+    assert parameters["ref_video"].data_type == "video"
+    assert parameters["ref_video"].maximum == 4
+    assert parameters["ref_audio"].data_type == "audio"
+    assert parameters["ref_audio"].maximum == 2
+    validate_capability_manifest(manifest)
+
+
 def test_fallback_preserves_reasoning_effort_choices_for_text_models() -> None:
     manifest = normalize_capability_manifest(
         "text-model",

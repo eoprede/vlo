@@ -190,6 +190,61 @@ export function availableMediaKinds(
   });
 }
 
+export type RadianceReferenceSlot = {
+  kind: RadianceMediaKind;
+  family: "image" | "video" | "audio" | null;
+  limit: number | null;
+};
+
+function referenceLimit(
+  manifest: RadianceCapabilityManifest | null,
+  parameterName: string,
+): number | null {
+  if (!manifest) return null;
+  const normalized = normalizedKey(parameterName);
+  const parameter = manifest.parameters.find((candidate) =>
+    parameterNames(candidate).has(normalized),
+  );
+  return typeof parameter?.maximum === "number" &&
+    Number.isFinite(parameter.maximum)
+    ? parameter.maximum
+    : null;
+}
+
+export function referenceSlotsForOperation(
+  manifest: RadianceCapabilityManifest | null,
+  operation: RadianceOperation,
+): RadianceReferenceSlot[] {
+  const slots: RadianceReferenceSlot[] = [];
+  for (const kind of availableMediaKinds(manifest, operation)) {
+    if (kind !== "reference") {
+      slots.push({ kind, family: null, limit: null });
+      continue;
+    }
+    // A `reference` kind holds one grid per media family. Video and audio
+    // references only exist for video operations; image references apply to
+    // every operation. A missing `maximum` means the slot is unbounded.
+    slots.push({
+      kind,
+      family: "image",
+      limit: referenceLimit(manifest, "ref_image"),
+    });
+    if (operation === "video") {
+      slots.push({
+        kind,
+        family: "video",
+        limit: referenceLimit(manifest, "ref_video"),
+      });
+      slots.push({
+        kind,
+        family: "audio",
+        limit: referenceLimit(manifest, "ref_audio"),
+      });
+    }
+  }
+  return slots;
+}
+
 export function filterReferencesForOperation(
   manifest: RadianceCapabilityManifest | null,
   operation: RadianceOperation,
