@@ -611,4 +611,161 @@ describe("RadianceGenerationPanel", () => {
       expect(setParameter).toHaveBeenCalledWith(name, null);
     }
   });
+
+  it("renders a size parameter as preset chips, not a plain text box", () => {
+    const setParameter = vi.fn();
+    render(
+      <RadianceGenerationPanel
+        controller={makeController({
+          setParameter,
+          manifest: capabilityManifest([parameter("size", "size")]),
+        })}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: /16:9/ })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Size")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("textbox", { name: "Size" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /16:9/ }));
+    fireEvent.click(screen.getByRole("button", { name: /1024/ }));
+    expect(setParameter).toHaveBeenLastCalledWith("size", "1024x576");
+  });
+
+  it("commits Custom size text verbatim through the size picker", () => {
+    const setParameter = vi.fn();
+    render(
+      <RadianceGenerationPanel
+        controller={makeController({
+          setParameter,
+          manifest: capabilityManifest([parameter("size", "size")]),
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Custom…" }));
+    const field = screen.getByLabelText("Custom size");
+    fireEvent.change(field, { target: { value: "777x999" } });
+    fireEvent.blur(field);
+
+    expect(setParameter).toHaveBeenLastCalledWith("size", "777x999");
+  });
+
+  it("lists only the supplied choices for a size parameter with choices", () => {
+    const setParameter = vi.fn();
+    render(
+      <RadianceGenerationPanel
+        controller={makeController({
+          setParameter,
+          manifest: capabilityManifest([
+            parameter("size", "size", { choices: ["512x512", "1024x576"] }),
+          ]),
+        })}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: /16:9/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1024x576" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "1024x576" }));
+    expect(setParameter).toHaveBeenCalledWith("size", "1024x576");
+  });
+
+  it("renders min/max parameters as a slider with a custom override that commits numbers", () => {
+    const setParameter = vi.fn();
+    render(
+      <RadianceGenerationPanel
+        controller={makeController({
+          setParameter,
+          manifest: capabilityManifest([
+            parameter("steps", "integer", { minimum: 1, maximum: 10 }),
+          ]),
+        })}
+      />,
+    );
+
+    expect(screen.getByRole("slider", { name: "Steps" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Steps" })).not.toBeInTheDocument();
+    const custom = screen.getByLabelText("Custom Steps");
+    fireEvent.change(custom, { target: { value: "7" } });
+    fireEvent.blur(custom);
+    expect(setParameter).toHaveBeenCalledWith("steps", 7);
+  });
+
+  it("renders a choices parameter as a labeled select", () => {
+    const setParameter = vi.fn();
+    render(
+      <RadianceGenerationPanel
+        controller={makeController({
+          setParameter,
+          manifest: capabilityManifest([
+            parameter("quality", "string", { choices: ["low", "high"] }),
+          ]),
+        })}
+      />,
+    );
+
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "Quality" }));
+    fireEvent.click(screen.getByRole("option", { name: "high" }));
+    expect(setParameter).toHaveBeenCalledWith("quality", "high");
+  });
+
+  it("hides Advanced parameters until the Accordion opens", () => {
+    render(<RadianceGenerationPanel controller={makeController()} />);
+
+    expect(
+      screen.queryByRole("slider", { name: "Guidance" }),
+    ).not.toBeInTheDocument();
+    const summary = screen.getByRole("button", { name: /Advanced/ });
+    expect(summary).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(summary);
+
+    expect(summary).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("slider", { name: "Guidance" })).toBeInTheDocument();
+  });
+
+  it("orders sections Model/Operation, Prompt, Media, Parameters, Advanced, Generate, Queue", () => {
+    const { container } = render(
+      <RadianceGenerationPanel
+        controller={makeController({
+          manifest: capabilityManifest([
+            parameter("size", "size"),
+            parameter("steps", "integer", { minimum: 1, maximum: 10 }),
+            parameter("guidance", "number", {
+              advanced: true,
+              minimum: 0,
+              maximum: 20,
+            }),
+          ]),
+        })}
+      />,
+    );
+
+    const order = [
+      "Model and operation",
+      "Prompt",
+      "Media slots",
+      "Parameters",
+      "Advanced",
+      "Queue and jobs",
+    ].map((text) => screen.getAllByText(text)[0]);
+    const generate = screen.getByRole("button", { name: "Generate" });
+    for (let index = 1; index < order.length; index += 1) {
+      expect(
+        order[index - 1].compareDocumentPosition(order[index]) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+    expect(
+      order[4].compareDocumentPosition(generate) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      generate.compareDocumentPosition(order[5]) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(container.querySelector('[data-testid="radiance-generation-panel"]')).not.toBeNull();
+  });
 });

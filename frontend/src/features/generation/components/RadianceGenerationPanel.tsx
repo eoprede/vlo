@@ -1,5 +1,9 @@
 import { useEffect, useId, useState } from "react";
+import type { ReactNode } from "react";
 import {
+  Accordion,
+  AccordionDetails,
+  AccordionSummary,
   Box,
   Button,
   CircularProgress,
@@ -13,6 +17,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
+import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import { styled } from "@mui/material/styles";
 import { useAssetStore } from "../../userAssets";
 import { useRadianceGeneration } from "../hooks/useRadianceGeneration";
@@ -30,6 +35,8 @@ import type {
 } from "../radiance/types";
 import { RadianceMediaSlots } from "./RadianceMediaSlots";
 import { GenerationExtensionHosts } from "./GenerationExtensionHosts";
+import { SizePresetPicker } from "./SizePresetPicker";
+import { SliderWithCustomOverride } from "./SliderWithCustomOverride";
 import { getRadianceGenerationReadiness } from "../radiance/readiness";
 import { requestOpenRuntimeSettings } from "../radiance/settingsEvents";
 
@@ -45,6 +52,39 @@ const GenerationJobRow = styled(Box)(({ theme }) => ({
   padding: theme.spacing(0.75, 0),
   borderBottom: `1px solid ${theme.palette.divider}`,
 }));
+
+const PanelSectionRoot = styled(Box)(({ theme }) => ({
+  display: "flex",
+  flexDirection: "column",
+  gap: theme.spacing(1.5),
+  padding: theme.spacing(1.5),
+  border: `1px solid ${theme.palette.divider}`,
+  borderRadius: theme.shape.borderRadius,
+  backgroundColor: theme.palette.background.paper,
+}));
+
+const PanelSectionHeader = styled(Typography)(({ theme }) => ({
+  ...theme.typography.subtitle2,
+  fontWeight: 600,
+  color: theme.palette.text.primary,
+}));
+
+interface PanelSectionProps {
+  title: string;
+  children: ReactNode;
+}
+
+/** Styled section shell shared by the Radiance panel's ordered sections. */
+function PanelSection({ title, children }: PanelSectionProps) {
+  return (
+    <PanelSectionRoot>
+      <PanelSectionHeader>{title}</PanelSectionHeader>
+      <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
+        {children}
+      </Box>
+    </PanelSectionRoot>
+  );
+}
 
 const TERMINAL_JOB_STATUSES = new Set<string>([
   "succeeded",
@@ -134,12 +174,40 @@ function CapabilityParameterControl({
   const id = useId();
   const label = parameterLabel(definition.name);
   const value = parameterValue(definition, parameters);
-  const dataType = definition.data_type;
+  const dataType = definition.data_type ?? definition.type ?? "";
   const nullAction = definition.nullable ? (
     <Button size="small" onClick={() => onChange(definition.name, null)}>
       Null {label}
     </Button>
   ) : null;
+
+  // Size always goes through the preset picker, never the plain text path,
+  // even when the manifest also supplies choices for it.
+  if (dataType === "size") {
+    return (
+      <Box sx={{ mb: 1.5 }}>
+        <Typography
+          variant="caption"
+          sx={{ color: "text.secondary", display: "block", mb: 0.5 }}
+        >
+          {label}
+        </Typography>
+        <SizePresetPicker
+          value={
+            value === undefined || value === null ? undefined : String(value)
+          }
+          onChange={(size) =>
+            size === null
+              ? onClear(definition.name)
+              : onChange(definition.name, size)
+          }
+          choices={definition.choices}
+          default={definition.default}
+        />
+        {nullAction}
+      </Box>
+    );
+  }
 
   if (dataType === "boolean") {
     return (
@@ -191,6 +259,59 @@ function CapabilityParameterControl({
         </FormControl>
         {nullAction}
       </>
+    );
+  }
+
+  if (
+    (dataType === "integer" || dataType === "number") &&
+    typeof definition.minimum === "number" &&
+    Number.isFinite(definition.minimum) &&
+    typeof definition.maximum === "number" &&
+    Number.isFinite(definition.maximum)
+  ) {
+    const min = definition.minimum;
+    const max = definition.maximum;
+    const numericValue =
+      typeof value === "number" && Number.isFinite(value)
+        ? value
+        : typeof definition.default === "number" &&
+            Number.isFinite(definition.default)
+          ? definition.default
+          : min;
+    const parseCustom = (rawValue: string): number | null => {
+      if (!rawValue.trim()) return null;
+      const parsed = Number(rawValue);
+      if (!Number.isFinite(parsed)) return null;
+      if (dataType === "integer" && !Number.isInteger(parsed)) return null;
+      return parsed;
+    };
+    return (
+      <Box sx={{ mb: 1.5 }}>
+        <SliderWithCustomOverride
+          label={label}
+          value={numericValue}
+          min={min}
+          max={max}
+          step={
+            dataType === "integer" ? 1 : max - min <= 1 ? 0.01 : 0.1
+          }
+          isCustom={numericValue < min || numericValue > max}
+          readout={String(numericValue)}
+          customValue={String(numericValue)}
+          customAriaLabel={`Custom ${label}`}
+          customInputProps={{ step: dataType === "integer" ? 1 : "any" }}
+          parseCustom={parseCustom}
+          onChange={(nextValue) => onChange(definition.name, nextValue)}
+        />
+        <Box sx={{ display: "flex", gap: 1, mt: 0.5 }}>
+          {value !== undefined && value !== null ? (
+            <Button size="small" onClick={() => onClear(definition.name)}>
+              Clear {label}
+            </Button>
+          ) : null}
+          {nullAction}
+        </Box>
+      </Box>
     );
   }
 
@@ -364,6 +485,7 @@ function RadianceGenerationPanelView({
         <Typography variant="subtitle1">Radiance generation</Typography>
         {onExit ? <Button size="small" onClick={onExit}>Back</Button> : null}
       </Box>
+      <PanelSection title="Model and operation">
       <FormControl fullWidth size="small">
         <InputLabel id="radiance-model-label">Model</InputLabel>
         <Select
@@ -401,6 +523,7 @@ function RadianceGenerationPanelView({
         </Box>
       ) : null}
       {controller.error ? <Typography role="alert" color="error" variant="caption">{controller.error}</Typography> : null}
+      </PanelSection>
       {!activeManifest ? (
         <Box sx={{ p: 1.5, border: "1px solid", borderColor: "divider", borderRadius: 1 }}>
           {controller.connectionError ? (
@@ -447,36 +570,27 @@ function RadianceGenerationPanelView({
         </Box>
       ) : (
         <>
-          <TextField
-            fullWidth
-            multiline
-            minRows={3}
-            label="Prompt"
-            value={controller.prompt}
-            onChange={(event) => controller.setPrompt(event.target.value)}
-          />
-          <Box>
-            {basicParameters.map((definition) => (
-              <CapabilityParameterControl
-                key={`${activeManifest.model}:${definition.name}`}
-                definition={definition}
-                parameters={controller.parameters}
-                onChange={controller.setParameter}
-                onClear={controller.clearParameter}
-              />
-            ))}
-          </Box>
-          <Button
-            size="small"
-            aria-expanded={advancedOpen}
-            onClick={() => setAdvancedOpen((current) => !current)}
-            sx={{ alignSelf: "flex-start", textTransform: "none" }}
-          >
-            Advanced
-          </Button>
-          {advancedOpen ? (
-            <Box data-testid="radiance-advanced-controls">
-              {advancedParameters.map((definition) => (
+          <PanelSection title="Prompt">
+            <TextField
+              fullWidth
+              multiline
+              minRows={3}
+              label="Prompt"
+              value={controller.prompt}
+              onChange={(event) => controller.setPrompt(event.target.value)}
+            />
+          </PanelSection>
+          <PanelSection title="Media slots">
+            <RadianceMediaSlots
+              manifest={activeManifest}
+              operation={controller.operation}
+              references={controller.references}
+              onChange={controller.setReferences}
+            />
+          </PanelSection>
+          {basicParameters.length > 0 ? (
+            <PanelSection title="Parameters">
+              {basicParameters.map((definition) => (
                 <CapabilityParameterControl
                   key={`${activeManifest.model}:${definition.name}`}
                   definition={definition}
@@ -485,14 +599,44 @@ function RadianceGenerationPanelView({
                   onClear={controller.clearParameter}
                 />
               ))}
-            </Box>
+            </PanelSection>
           ) : null}
-          <RadianceMediaSlots
-            manifest={activeManifest}
-            operation={controller.operation}
-            references={controller.references}
-            onChange={controller.setReferences}
-          />
+          {advancedParameters.length > 0 ? (
+            <Accordion
+              expanded={advancedOpen}
+              onChange={(_, expanded) => setAdvancedOpen(expanded)}
+              disableGutters
+              sx={{
+                border: "1px solid",
+                borderColor: "divider",
+                borderRadius: 1,
+                "&:before": { display: "none" },
+              }}
+            >
+              <AccordionSummary
+                expandIcon={<ExpandMoreIcon />}
+                aria-controls="radiance-advanced-controls"
+                id="radiance-advanced-controls-header"
+              >
+                <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                  Advanced
+                </Typography>
+              </AccordionSummary>
+              <AccordionDetails data-testid="radiance-advanced-controls">
+                {advancedOpen
+                  ? advancedParameters.map((definition) => (
+                      <CapabilityParameterControl
+                        key={`${activeManifest.model}:${definition.name}`}
+                        definition={definition}
+                        parameters={controller.parameters}
+                        onChange={controller.setParameter}
+                        onClear={controller.clearParameter}
+                      />
+                    ))
+                  : null}
+              </AccordionDetails>
+            </Accordion>
+          ) : null}
         </>
       )}
       <Button
@@ -503,25 +647,27 @@ function RadianceGenerationPanelView({
       >
         {controller.isGenerating ? "Submitting…" : "Generate"}
       </Button>
-      <Box data-testid="radiance-queue-status">
-        <Typography variant="caption">
-          Queue: {controller.queue.activeCount} active / {controller.queue.pendingCount} pending
-          (limits {controller.queue.maxActive} active, {controller.queue.maxPending} pending)
-        </Typography>
-        <Button size="small" onClick={() => void controller.refreshQueue()}>Refresh queue</Button>
-      </Box>
-      {controller.activeJob ? (
-        <Box>
-          <LinearProgress
-            variant={controller.activeJob.progress > 0 ? "determinate" : "indeterminate"}
-            value={controller.activeJob.progress}
-          />
+      <PanelSection title="Queue and jobs">
+        <Box data-testid="radiance-queue-status">
           <Typography variant="caption">
-            {controller.activeJob.generationId}: {controller.activeJob.status} ({controller.activeJob.progress}%)
+            Queue: {controller.queue.activeCount} active / {controller.queue.pendingCount} pending
+            (limits {controller.queue.maxActive} active, {controller.queue.maxPending} pending)
           </Typography>
+          <Button size="small" onClick={() => void controller.refreshQueue()}>Refresh queue</Button>
         </Box>
-      ) : null}
-      <GenerationJobList jobs={controller.jobs} onCancel={(generationId) => void controller.cancel(generationId)} />
+        {controller.activeJob ? (
+          <Box>
+            <LinearProgress
+              variant={controller.activeJob.progress > 0 ? "determinate" : "indeterminate"}
+              value={controller.activeJob.progress}
+            />
+            <Typography variant="caption">
+              {controller.activeJob.generationId}: {controller.activeJob.status} ({controller.activeJob.progress}%)
+            </Typography>
+          </Box>
+        ) : null}
+        <GenerationJobList jobs={controller.jobs} onCancel={(generationId) => void controller.cancel(generationId)} />
+      </PanelSection>
       <GenerationExtensionHosts controller={controller} />
     </Box>
   );

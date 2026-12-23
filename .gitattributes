@@ -231,6 +231,7 @@
 # Native Radiance generation is the host-side adapter for the same panel and
 # delivery seams; keep its new call sites visible to extension-surface review.
 /frontend/src/features/generation/components/RadianceGenerationPanel.tsx extension-surface=adapter
+/frontend/src/features/generation/components/SizePresetPicker.tsx extension-surface=adapter
 /frontend/src/features/generation/components/GenerationExtensionHosts.tsx extension-surface=adapter
 /frontend/src/features/generation/components/RadianceMediaSlots.tsx extension-surface=adapter
 /frontend/src/features/generation/hooks/useRadianceGeneration.ts extension-surface=adapter
