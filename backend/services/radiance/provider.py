@@ -208,17 +208,14 @@ class RadianceProvider:
         api_key: str | None = None,
         queue: Any | None = None,  # Injected queue avoids a module import cycle.
     ) -> None:
+        self._owns_client = client is None
         if client is None:
-            if base_url is None or api_key is None:
-                effective_url, effective_key = get_radiance_endpoint()
-            else:
-                effective_url, effective_key = base_url, api_key
+            effective_url, effective_key = get_radiance_endpoint()
             client = RadianceClient(
                 base_url if base_url is not None else effective_url,
                 api_key=api_key if api_key is not None else effective_key,
             )
         self.client = client
-        self._owns_client = client is None
         self._generation_queue: Any = queue
         self._jobs: dict[str, dict[str, Any]] = {}
         self._cancelled_generation_ids: set[str] = set()

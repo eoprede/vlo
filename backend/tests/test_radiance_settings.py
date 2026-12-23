@@ -294,3 +294,53 @@ def test_provider_explicit_args_override_runtime_endpoint() -> None:
 
     assert provider.client.base_url == "http://explicit.test"
     assert provider.client._client.headers["Authorization"] == "Bearer explicit-key"
+
+
+@pytest.mark.anyio
+async def test_default_constructed_provider_owns_and_closes_its_client() -> None:
+    provider = RadianceProvider()
+
+    assert provider._owns_client is True
+    assert provider.client._client.is_closed is False
+
+    await provider.aclose()
+
+    assert provider.client._client.is_closed is True
+
+
+@pytest.mark.anyio
+async def test_injected_client_is_not_owned_or_closed_by_provider() -> None:
+    from services.radiance.client import RadianceClient
+
+    http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+        base_url="http://injected.test",
+    )
+    client = RadianceClient("http://injected.test", http_client=http_client)
+    provider = RadianceProvider(client=client)
+
+    assert provider._owns_client is False
+
+    await provider.aclose()
+
+    assert http_client.is_closed is False
+    await client.aclose()
+
+
+def test_patch_while_active_returns_409_and_leaves_provider_and_settings(
+    settings_client,
+) -> None:
+    runtime_settings.update_runtime_settings(radiance_base_url="http://old.test")
+    fake = _FakeProvider(
+        snapshot=GenerationQueueStatus(active_jobs=({"generation_id": "job-1"},))
+    )
+    provider_module._radiance_provider = fake  # type: ignore[assignment]
+
+    response = settings_client.patch(
+        "/app/settings", json={"radianceBaseUrl": "http://new.test"}
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "radiance_busy"
+    assert provider_module._radiance_provider is fake
+    assert runtime_settings.get_radiance_endpoint()[0] == "http://old.test"
