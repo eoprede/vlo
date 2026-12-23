@@ -16,6 +16,7 @@ import type {
   RadianceGenerationJob,
 } from "../../radiance/types";
 import { useRadianceGeneration } from "../useRadianceGeneration";
+import { notifyRadianceSettingsChanged } from "../../radiance/settingsEvents";
 
 const mocks = vi.hoisted(() => ({
   listModels: vi.fn(),
@@ -1274,5 +1275,32 @@ describe("useRadianceGeneration", () => {
     await expect(regenerateRadianceAsset(legacyAsset)).rejects.toThrow(
       "Regeneration is unavailable",
     );
+  });
+
+  it("refetches models and capabilities when Radiance settings change", async () => {
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+    await waitFor(() => expect(result.current.manifest?.model).toBe("model-a"));
+    const listCalls = mocks.listModels.mock.calls.length;
+    const capabilityCalls = mocks.getCapabilities.mock.calls.length;
+
+    act(() => notifyRadianceSettingsChanged());
+
+    await waitFor(() => {
+      expect(mocks.listModels.mock.calls.length).toBeGreaterThan(listCalls);
+      expect(mocks.getCapabilities.mock.calls.length).toBeGreaterThan(capabilityCalls);
+    });
+    expect(result.current.connectionError).toBeNull();
+  });
+
+  it("surfaces a model-list failure as connectionError", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+    mocks.listModels.mockRejectedValue(new Error("server unreachable"));
+    const socket = makeSocket();
+    const { result } = renderHook(() => useRadianceGeneration(hookOptions(socket)));
+
+    await waitFor(() => expect(result.current.connectionError).toBe("server unreachable"));
+    expect(result.current.models).toEqual([]);
+    vi.unstubAllGlobals();
   });
 });

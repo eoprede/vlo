@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_BASE_URL } from "../../../config";
+import { getRuntimeSettings } from "../../../services/runtimeApi";
+import { subscribeRadianceSettingsChanged } from "../radiance/settingsEvents";
 import type { Asset, RadianceGenerationManifest } from "../../../types/Asset";
 import { useProjectStore } from "../../project";
 import { useAssetStore } from "../../userAssets";
@@ -530,6 +532,9 @@ export function useRadianceGeneration(
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [radianceBaseUrl, setRadianceBaseUrl] = useState<string | null>(null);
+  const [settingsReload, setSettingsReload] = useState(0);
   const capabilityRequestRef = useRef(0);
   const regenerationHandlerRef = useRef<(asset: Asset) => Promise<void>>(async () => undefined);
 
@@ -728,6 +733,21 @@ export function useRadianceGeneration(
     [],
   );
 
+  useEffect(
+    () =>
+      subscribeRadianceSettingsChanged(() => {
+        setSettingsReload((current) => current + 1);
+        void getRuntimeSettings()
+          .then((payload) => {
+            if (mountedRef.current) {
+              setRadianceBaseUrl(payload.settings.radianceBaseUrl || null);
+            }
+          })
+          .catch(() => undefined);
+      }),
+    [],
+  );
+
   useEffect(() => {
     let active = true;
     // Model discovery is an external request; the loading flag is its UI state.
@@ -736,6 +756,7 @@ export function useRadianceGeneration(
     listRadianceModels()
       .then((items) => {
         if (!active) return;
+        setConnectionError(null);
         setModels(items);
         const current = selectedModelRef.current;
         const next = items.some((item) => item.id === current)
@@ -744,7 +765,16 @@ export function useRadianceGeneration(
         if (next !== current) selectModel(next);
       })
       .catch((cause: unknown) => {
-        if (active) setError(errorMessage(cause));
+        if (!active) return;
+        setError(errorMessage(cause));
+        setConnectionError(errorMessage(cause));
+        // The panel names the configured endpoint, so read it best-effort;
+        // an unreachable VLO settings route must not mask the model error.
+        void getRuntimeSettings()
+          .then((payload) => {
+            if (active) setRadianceBaseUrl(payload.settings.radianceBaseUrl || null);
+          })
+          .catch(() => undefined);
       })
       .finally(() => {
         if (active) setIsLoading(false);
@@ -752,7 +782,7 @@ export function useRadianceGeneration(
     return () => {
       active = false;
     };
-  }, [selectModel]);
+  }, [selectModel, settingsReload]);
 
   useEffect(() => {
     const model = selectedModel;
@@ -779,7 +809,7 @@ export function useRadianceGeneration(
       .finally(() => {
         if (requestId === capabilityRequestRef.current) setIsLoading(false);
       });
-  }, [selectedModel]);
+  }, [selectedModel, settingsReload]);
 
   const refreshCapabilities = useCallback(async (refreshOptions: { loadModel?: boolean } = {}) => {
     const model = selectedModelRef.current;
@@ -1110,6 +1140,8 @@ export function useRadianceGeneration(
     isRefreshing,
     isGenerating,
     error,
+    connectionError,
+    radianceBaseUrl,
     selectModel,
     setOperation: changeOperation,
     setPrompt,

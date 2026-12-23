@@ -264,6 +264,25 @@ export async function getRuntimeSettings(
   return (await response.json()) as RuntimeSettingsPayload;
 }
 
+export async function testRadianceConnection(input: {
+  baseUrl: string;
+  apiKey?: string | null;
+}): Promise<{ ok: boolean; models?: number; error?: string }> {
+  const body: { baseUrl: string; apiKey?: string | null } = { baseUrl: input.baseUrl };
+  if (input.apiKey !== undefined) body.apiKey = input.apiKey;
+  const response = await fetch(`${APP_API}/settings/radiance-test`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+  return (await response.json()) as { ok: boolean; models?: number; error?: string };
+}
+
 export async function updateRuntimeSettings(
   patch: RuntimeSettingsPatch,
 ): Promise<RuntimeSettingsPayload> {

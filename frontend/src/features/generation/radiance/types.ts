@@ -176,6 +176,8 @@ export interface RadianceGenerationController {
   isRefreshing: boolean;
   isGenerating: boolean;
   error: string | null;
+  connectionError: string | null;
+  radianceBaseUrl: string | null;
   selectModel: (model: string) => void;
   setOperation: (operation: RadianceOperation) => void;
   setPrompt: (prompt: string) => void;

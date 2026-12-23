@@ -33,6 +33,7 @@ import { ReferenceAssetPicker } from "./ReferenceAssetPicker";
 import { GenerationExtensionHosts } from "./GenerationExtensionHosts";
 import type { WorkflowRules } from "../services/workflowRules";
 import { getRadianceGenerationReadiness } from "../radiance/readiness";
+import { requestOpenRuntimeSettings } from "../radiance/settingsEvents";
 
 export interface RadianceGenerationPanelProps {
   controller?: RadianceGenerationController;
@@ -444,25 +445,47 @@ function RadianceGenerationPanelView({
       {controller.error ? <Typography role="alert" color="error" variant="caption">{controller.error}</Typography> : null}
       {!activeManifest ? (
         <Box sx={{ p: 1.5, border: "1px solid", borderColor: "divider", borderRadius: 1 }}>
-          <Typography variant="body2">
-            Capabilities unavailable for {controller.selectedModel || "selected model"}
-          </Typography>
-          {typeof modelLoadStatus === "string" ? (
-            <Typography variant="caption" color="warning.main" sx={{ display: "block", mt: 0.5 }}>
-              Model status: {modelLoadStatus}
-            </Typography>
-          ) : null}
-          <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.5 }}>
-            Refresh the manifest or explicitly initialize the model before generating.
-          </Typography>
-          <Box sx={{ display: "flex", gap: 1, mt: 1, flexWrap: "wrap" }}>
-            <Button size="small" variant="outlined" disabled={controller.isRefreshing} onClick={() => void controller.refreshCapabilities()}>
-              Refresh capabilities
-            </Button>
-            <Button size="small" variant="contained" disabled={controller.isRefreshing} onClick={() => void controller.refreshCapabilities({ loadModel: true })}>
-              Load model / Refresh capabilities
-            </Button>
-          </Box>
+          {controller.connectionError ? (
+            <>
+              <Typography variant="body2">
+                Cannot reach the Radiance server
+                {controller.radianceBaseUrl ? ` at ${controller.radianceBaseUrl}` : ""}
+              </Typography>
+              <Typography variant="caption" color="error" sx={{ display: "block", mt: 0.5 }}>
+                {controller.connectionError}
+              </Typography>
+              <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.5 }}>
+                Check the endpoint in Runtime settings.
+              </Typography>
+              <Box sx={{ display: "flex", gap: 1, mt: 1, flexWrap: "wrap" }}>
+                <Button size="small" variant="contained" onClick={requestOpenRuntimeSettings}>
+                  Open settings
+                </Button>
+              </Box>
+            </>
+          ) : (
+            <>
+              <Typography variant="body2">
+                Capabilities unavailable for {controller.selectedModel || "selected model"}
+              </Typography>
+              {typeof modelLoadStatus === "string" ? (
+                <Typography variant="caption" color="warning.main" sx={{ display: "block", mt: 0.5 }}>
+                  Model status: {modelLoadStatus}
+                </Typography>
+              ) : null}
+              <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.5 }}>
+                Refresh the manifest or explicitly initialize the model before generating.
+              </Typography>
+              <Box sx={{ display: "flex", gap: 1, mt: 1, flexWrap: "wrap" }}>
+                <Button size="small" variant="outlined" disabled={controller.isRefreshing} onClick={() => void controller.refreshCapabilities()}>
+                  Refresh capabilities
+                </Button>
+                <Button size="small" variant="contained" disabled={controller.isRefreshing} onClick={() => void controller.refreshCapabilities({ loadModel: true })}>
+                  Load model / Refresh capabilities
+                </Button>
+              </Box>
+            </>
+          )}
         </Box>
       ) : (
         <>

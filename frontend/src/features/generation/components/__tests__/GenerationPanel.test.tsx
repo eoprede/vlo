@@ -43,6 +43,8 @@ function makeController(): RadianceGenerationController {
     isRefreshing: false,
     isGenerating: false,
     error: null,
+    connectionError: null,
+    radianceBaseUrl: null,
     selectModel: vi.fn(),
     setOperation: vi.fn(),
     setPrompt: vi.fn(),

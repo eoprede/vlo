@@ -195,6 +195,8 @@ function nativeController(writes: Array<[string, unknown]>): RadianceGenerationC
     isRefreshing: false,
     isGenerating: false,
     error: null,
+    connectionError: null,
+    radianceBaseUrl: null,
     selectModel: () => undefined,
     setOperation: () => undefined,
     setPrompt: () => undefined,

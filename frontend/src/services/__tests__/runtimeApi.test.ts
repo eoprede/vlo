@@ -6,6 +6,7 @@ import {
   getRuntimeSettings,
   getRuntimeStatus,
   startRuntimeCapabilityProbe,
+  testRadianceConnection,
   updateRuntimeSettings,
 } from "../runtimeApi";
 
@@ -67,6 +68,34 @@ describe("getRuntimeStatus", () => {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ workflowMode: "high_vram" }),
+    });
+  });
+
+  it("tests a Radiance connection through the backend proxy", async () => {
+    const result = { ok: true, models: 2 };
+    const fetchMock = stubFetch(createMockResponse({ json: result }));
+
+    await expect(
+      testRadianceConnection({ baseUrl: "http://localhost:9000", apiKey: "secret" }),
+    ).resolves.toEqual(result);
+    expect(fetchMock).toHaveBeenCalledWith("/app/settings/radiance-test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ baseUrl: "http://localhost:9000", apiKey: "secret" }),
+    });
+  });
+
+  it("omits an undefined API key when testing a Radiance connection", async () => {
+    const fetchMock = stubFetch(createMockResponse({ json: { ok: false, error: "down" } }));
+
+    await expect(testRadianceConnection({ baseUrl: "http://localhost:9000" })).resolves.toEqual({
+      ok: false,
+      error: "down",
+    });
+    expect(fetchMock).toHaveBeenCalledWith("/app/settings/radiance-test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ baseUrl: "http://localhost:9000" }),
     });
   });
 

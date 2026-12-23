@@ -10,6 +10,7 @@ import { getRuntimeSettings } from "../../services/runtimeApi";
 import type { WorkflowMode } from "../../types/RuntimeStatus";
 import { ExtensionManagerDialog } from "../../features/extensions";
 import { RuntimeSettingsDialog } from "./RuntimeSettingsDialog";
+import { subscribeOpenRuntimeSettings } from "../../features/generation/radiance/settingsEvents";
 
 const GROUP_LABELS: Readonly<Record<string, string>> = {
   "1_runtime": "RUNTIME",
@@ -30,6 +31,11 @@ export function AppSettingsMenu() {
   const [runtimeSettingsOpen, setRuntimeSettingsOpen] = useState(false);
   const [workflowMode, setWorkflowMode] = useState<WorkflowMode>("default");
   const open = Boolean(anchorEl);
+
+  useEffect(
+    () => subscribeOpenRuntimeSettings(() => setRuntimeSettingsOpen(true)),
+    [],
+  );
 
   // Refreshed whenever the menu opens so the subject reflects edits made in the
   // dialog; the landing page has no runtime-status poll of its own.

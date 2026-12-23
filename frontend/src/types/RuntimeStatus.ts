@@ -8,6 +8,8 @@ export type HighVramPromptStatus = "accepted" | "declined";
 export interface RuntimeSettings {
   workflowMode: WorkflowMode;
   highVramPromptStatus: HighVramPromptStatus | null;
+  radianceBaseUrl: string;
+  hasRadianceApiKey: boolean;
 }
 
 export interface RuntimeHardware {
@@ -32,6 +34,8 @@ export interface RuntimeSettingsPayload {
 export interface RuntimeSettingsPatch {
   workflowMode?: WorkflowMode;
   highVramPromptStatus?: HighVramPromptStatus;
+  radianceBaseUrl?: string;
+  radianceApiKey?: string | null;
 }
 
 /**

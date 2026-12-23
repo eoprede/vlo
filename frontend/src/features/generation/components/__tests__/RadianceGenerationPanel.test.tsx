@@ -78,6 +78,8 @@ function makeController(
     isRefreshing: false,
     isGenerating: false,
     error: null,
+    connectionError: null,
+    radianceBaseUrl: null,
     selectModel: vi.fn(),
     setOperation: vi.fn(),
     setPrompt: vi.fn(),
@@ -558,6 +560,29 @@ describe("RadianceGenerationPanel", () => {
     expect(setParameter).toHaveBeenCalledWith("enabled", true);
     fireEvent.click(screen.getByRole("button", { name: "Clear Enabled" }));
     expect(clearParameter).toHaveBeenCalledWith("enabled");
+  });
+
+  it("shows an unreachable-server state with an Open settings action instead of load-model buttons", () => {
+    render(
+      <RadianceGenerationPanel
+        controller={makeController({
+          manifest: null,
+          connectionError: "server unreachable",
+          radianceBaseUrl: "http://192.168.1.110:8000",
+        })}
+      />,
+    );
+
+    expect(
+      screen.getByText(/Cannot reach the Radiance server at http:\/\/192\.168\.1\.110:8000/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open settings" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Load model / Refresh capabilities" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Refresh capabilities" }),
+    ).not.toBeInTheDocument();
   });
 
   it("offers an explicit null action for nullable scalar controls", () => {

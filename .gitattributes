@@ -247,6 +247,8 @@
 /frontend/src/features/generation/radiance/submission.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/session.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/regenerator.ts extension-surface=adapter
+/frontend/src/features/generation/radiance/settingsEvents.ts extension-surface=adapter
+/frontend/src/app/layout/RuntimeSettingsDialog.tsx extension-surface=adapter
 /backend/routers/radiance.py extension-surface=adapter
 /backend/routers/workflows.py extension-surface=adapter
 /backend/services/radiance/jobs.py extension-surface=adapter
