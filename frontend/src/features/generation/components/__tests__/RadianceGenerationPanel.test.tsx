@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type {
   RadianceCapabilityManifest,
@@ -13,6 +13,21 @@ import { generationSessionService } from "../../services/GenerationSessionServic
 import { useAssetStore } from "../../../userAssets";
 import { extensionUiSlotRegistry } from "../../../extensions/ui/publicApi";
 import type { Asset } from "../../../../types/Asset";
+
+const dnd = vi.hoisted(() => ({
+  active: null as null | { data: { current: Record<string, unknown> } },
+  isOver: false,
+  droppables: [] as Array<{ id: string; data: Record<string, unknown> }>,
+  setNodeRef: vi.fn(),
+}));
+
+vi.mock("@dnd-kit/core", () => ({
+  useDroppable: vi.fn((args: { id: string; data: Record<string, unknown> }) => {
+    dnd.droppables.push(args);
+    return { setNodeRef: dnd.setNodeRef, isOver: dnd.isOver };
+  }),
+  useDndContext: vi.fn(() => ({ active: dnd.active })),
+}));
 
 const manifest: RadianceCapabilityManifest = {
   model: "model-a",
@@ -129,6 +144,62 @@ function capabilityManifest(
     capabilities,
     parameters,
   };
+}
+
+function continuationManifest(): RadianceCapabilityManifest {
+  return capabilityManifest([
+    parameter("prompt", "string"),
+    parameter("seed", "integer", { nullable: true }),
+    parameter("continuation_id", "string", { nullable: true }),
+    parameter("overlap_chunks", "integer", {
+      minimum: 1,
+      maximum: 3,
+      default: 2,
+      advanced: true,
+    }),
+  ]);
+}
+
+function generatedVideoAsset(): Asset {
+  return {
+    id: "generated-shot",
+    hash: "hash",
+    name: "Generated shot",
+    type: "video",
+    src: "blob:generated-shot",
+    createdAt: 0,
+    creationMetadata: {
+      source: "generated",
+      workflowName: "",
+      inputs: [],
+      radianceManifest: {
+        provider: "radiance",
+        model: "model-a",
+        radiance_job_id: "job-42",
+        submitted_parameters: { seed: 41 },
+      },
+    },
+  };
+}
+
+function fileImportedVideoAsset(): Asset {
+  return {
+    id: "imported-shot",
+    hash: "hash",
+    name: "Imported shot",
+    type: "video",
+    src: "blob:imported-shot",
+    createdAt: 0,
+    creationMetadata: { source: "uploaded" },
+  };
+}
+
+function dropOn(id: string, asset: Asset) {
+  const found = [...dnd.droppables].reverse().find((entry) => entry.id === id);
+  if (!found) throw new Error(`missing droppable ${id}`);
+  const onDrop = found.data.onDrop as ((asset: Asset) => void) | undefined;
+  if (!onDrop) throw new Error(`droppable ${id} has no onDrop`);
+  act(() => onDrop(asset));
 }
 
 describe("RadianceGenerationPanel", () => {
@@ -789,5 +860,117 @@ describe("RadianceGenerationPanel", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(container.querySelector('[data-testid="radiance-generation-panel"]')).not.toBeNull();
+  });
+
+  it("shows an extends slot for video operations with continuation support", () => {
+    dnd.droppables = [];
+    render(
+      <RadianceGenerationPanel
+        controller={makeController({
+          manifest: continuationManifest(),
+          operation: "video",
+        })}
+      />,
+    );
+
+    expect(screen.getByTestId("radiance-slot-extends")).toBeInTheDocument();
+    expect(screen.getByText("Extends")).toBeInTheDocument();
+  });
+
+  it("hides the extends slot for non-video operations and manifests without continuation", () => {
+    dnd.droppables = [];
+    const { rerender } = render(
+      <RadianceGenerationPanel
+        controller={makeController({
+          manifest: continuationManifest(),
+          operation: "image",
+        })}
+      />,
+    );
+    expect(screen.queryByTestId("radiance-slot-extends")).not.toBeInTheDocument();
+
+    rerender(
+      <RadianceGenerationPanel
+        controller={makeController({
+          manifest: capabilityManifest([parameter("prompt", "string")]),
+          operation: "video",
+        })}
+      />,
+    );
+    expect(screen.queryByTestId("radiance-slot-extends")).not.toBeInTheDocument();
+  });
+
+  it("drops a generated video into extends, setting continuation, overlap, and seed + 1", () => {
+    const setParameter = vi.fn();
+    useAssetStore.setState({ assets: [generatedVideoAsset()] });
+    dnd.droppables = [];
+    try {
+      render(
+        <RadianceGenerationPanel
+          controller={makeController({
+            manifest: continuationManifest(),
+            operation: "video",
+            setParameter,
+          })}
+        />,
+      );
+
+      dropOn("radiance-slot-extends", generatedVideoAsset());
+
+      expect(setParameter).toHaveBeenCalledWith("continuation_id", "job-42");
+      expect(setParameter).toHaveBeenCalledWith("overlap_chunks", 2);
+      expect(setParameter).toHaveBeenCalledWith("seed", 42);
+    } finally {
+      useAssetStore.setState({ assets: [] });
+    }
+  });
+
+  it("refuses a file-imported video in extends with a no latent retained note", () => {
+    const setParameter = vi.fn();
+    useAssetStore.setState({ assets: [fileImportedVideoAsset()] });
+    dnd.droppables = [];
+    try {
+      render(
+        <RadianceGenerationPanel
+          controller={makeController({
+            manifest: continuationManifest(),
+            operation: "video",
+            setParameter,
+          })}
+        />,
+      );
+
+      dropOn("radiance-slot-extends", fileImportedVideoAsset());
+
+      expect(setParameter).not.toHaveBeenCalled();
+      expect(screen.getByText(/no latent retained/i)).toBeInTheDocument();
+    } finally {
+      useAssetStore.setState({ assets: [] });
+    }
+  });
+
+  it("shows the extended asset and clearing the slot removes continuation_id", () => {
+    const clearParameter = vi.fn();
+    useAssetStore.setState({ assets: [generatedVideoAsset()] });
+    dnd.droppables = [];
+    try {
+      render(
+        <RadianceGenerationPanel
+          controller={makeController({
+            manifest: continuationManifest(),
+            operation: "video",
+            parameters: { continuation_id: "job-42", overlap_chunks: 2 },
+            clearParameter,
+          })}
+        />,
+      );
+
+      expect(screen.getByText("Generated shot")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Clear extends" }));
+
+      expect(clearParameter).toHaveBeenCalledWith("continuation_id");
+    } finally {
+      useAssetStore.setState({ assets: [] });
+    }
   });
 });

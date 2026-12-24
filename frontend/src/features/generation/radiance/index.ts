@@ -14,6 +14,16 @@ export {
   registerRadianceRegenerationHandler,
   regenerateRadianceAsset,
 } from "./regenerator";
+export {
+  CONTINUATION_DEFAULT_OVERLAP_CHUNKS,
+  continuationForAsset,
+  hasSeedParameter,
+  nextContinuationSeed,
+  previousSeedForAsset,
+  radianceJobIdForAsset,
+  supportsContinuation,
+} from "./continuation";
+export type { RadianceContinuationSource } from "./continuation";
 export type {
   RadianceCapabilityManifest,
   RadianceDeliveryEvent,

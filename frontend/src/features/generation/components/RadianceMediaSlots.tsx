@@ -28,6 +28,14 @@ import { makePreparedAssetId } from "../radiance/mediaPrep";
 import { FramePickerDialog } from "./FramePickerDialog";
 import { referenceSlotsForOperation } from "../radiance/capabilities";
 import type { RadianceReferenceSlot } from "../radiance/capabilities";
+import {
+  CONTINUATION_DEFAULT_OVERLAP_CHUNKS,
+  continuationForAsset,
+  hasSeedParameter,
+  nextContinuationSeed,
+  radianceJobIdForAsset,
+  supportsContinuation,
+} from "../radiance/continuation";
 import type {
   RadianceCapabilityManifest,
   RadianceOperation,
@@ -45,6 +53,10 @@ export interface RadianceMediaSlotsProps {
   preparedFiles?: ReadonlyMap<string, File>;
   captureFrame?: (asset: Asset, tick: number) => Promise<File>;
   extractRange?: (asset: Asset, startTicks: number, endTicks: number) => Promise<File>;
+  /** Current parameters, used to show the extends slot's occupied state. */
+  parameters?: Record<string, unknown>;
+  onSetParameter?: (name: string, value: unknown) => void;
+  onClearParameter?: (name: string) => void;
 }
 
 const SlotGrid = styled(Box, {
@@ -651,6 +663,178 @@ function MediaSlotGrid({
   );
 }
 
+interface ExtendsSlotProps {
+  manifest: RadianceCapabilityManifest;
+  parameters: Record<string, unknown>;
+  onSetParameter?: (name: string, value: unknown) => void;
+  onClearParameter?: (name: string) => void;
+}
+
+/**
+ * Single video-only slot that continues a completed Radiance generation
+ * from its retained latent tail. Occupancy lives in the `continuation_id`
+ * parameter, not in the reference list, so the next request submits it
+ * through the ordinary parameter path.
+ */
+export function ExtendsSlot({
+  manifest,
+  parameters,
+  onSetParameter,
+  onClearParameter,
+}: ExtendsSlotProps) {
+  const assets = useAssetStore((state) => state.assets);
+  const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
+  const [rejected, setRejected] = useState<Asset | null>(null);
+  const continuationId =
+    typeof parameters.continuation_id === "string" && parameters.continuation_id.length > 0
+      ? parameters.continuation_id
+      : null;
+  const extendedAsset = continuationId
+    ? assets.find(
+        (asset) => asset.type === "video" && radianceJobIdForAsset(asset) === continuationId,
+      )
+    : undefined;
+  const videoAssets = assets.filter((asset) => asset.type === "video");
+
+  function applyAsset(asset: Asset): void {
+    if (asset.type !== "video") return;
+    const source = continuationForAsset(asset);
+    if (!source) {
+      // A file-imported video has no retained latent tail to continue from.
+      setRejected(asset);
+      return;
+    }
+    setRejected(null);
+    onSetParameter?.("continuation_id", source.continuationId);
+    onSetParameter?.("overlap_chunks", CONTINUATION_DEFAULT_OVERLAP_CHUNKS);
+    const nextSeed = nextContinuationSeed(asset);
+    if (nextSeed !== null && hasSeedParameter(manifest)) {
+      onSetParameter?.("seed", nextSeed);
+    }
+  }
+
+  function clear(): void {
+    setRejected(null);
+    onClearParameter?.("continuation_id");
+  }
+
+  const { setNodeRef, isOver } = useDroppable({
+    id: "radiance-slot-extends",
+    data: {
+      type: "asset-slot",
+      accept: [] as string[],
+      acceptAsset: (asset: Asset) => asset.type === "video",
+      onDrop: (asset: Asset) => applyAsset(asset),
+    },
+  });
+  const { active } = useDndContext();
+  const draggingAsset = isOver && active?.data.current?.type === "asset";
+  const preview = previewSource(extendedAsset);
+
+  return (
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 0.75, mb: 1.5 }}>
+      <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+        <Typography variant="subtitle2" sx={{ flex: 1 }}>
+          Extends
+        </Typography>
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
+          {continuationId ? "1 / 1" : "0 / 1"}
+        </Typography>
+        <Button
+          size="small"
+          aria-label="Add Extends"
+          onClick={(event) => setAnchorEl(event.currentTarget)}
+        >
+          Add
+        </Button>
+      </Box>
+      <SlotGrid
+        ref={setNodeRef}
+        isOver={draggingAsset}
+        data-testid="radiance-slot-extends"
+        data-media-kind="extends"
+      >
+        {extendedAsset ? (
+          <MediaTile
+            data-testid="radiance-extends-tile"
+            data-asset-id={extendedAsset.id}
+          >
+            <TilePreview>
+              {preview ? (
+                <img
+                  src={preview}
+                  alt={extendedAsset.name}
+                  style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                />
+              ) : (
+                <MovieIcon />
+              )}
+            </TilePreview>
+            <Typography variant="caption" noWrap title={extendedAsset.id}>
+              {extendedAsset.name}
+            </Typography>
+            <Typography variant="caption" sx={{ color: "text.secondary" }}>
+              {continuationId}
+            </Typography>
+            <Box sx={{ display: "flex", gap: 0.25 }}>
+              <IconButton aria-label="Clear extends" size="small" onClick={clear}>
+                ×
+              </IconButton>
+            </Box>
+          </MediaTile>
+        ) : continuationId ? (
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+            <Typography variant="caption">Continuation: {continuationId}</Typography>
+            <Button size="small" onClick={clear}>
+              Clear
+            </Button>
+          </Box>
+        ) : (
+          <Typography variant="caption" sx={{ color: "text.secondary" }}>
+            Drop a generated video here to continue it.
+          </Typography>
+        )}
+      </SlotGrid>
+      {rejected ? (
+        <Typography role="alert" variant="caption" color="error">
+          No latent retained for {rejected.name}. Only videos generated by
+          Radiance can be extended.
+        </Typography>
+      ) : null}
+      <Popover
+        open={anchorEl !== null}
+        anchorEl={anchorEl}
+        onClose={() => setAnchorEl(null)}
+        anchorOrigin={{ vertical: "bottom", horizontal: "left" }}
+      >
+        <Box
+          sx={{ display: "flex", flexDirection: "column", gap: 0.5, p: 1, minWidth: 200 }}
+          data-testid="radiance-slot-extends-add-menu"
+        >
+          {videoAssets.length === 0 ? (
+            <Typography variant="caption" sx={{ color: "text.secondary" }}>
+              No videos available.
+            </Typography>
+          ) : (
+            videoAssets.map((asset) => (
+              <Button
+                key={asset.id}
+                size="small"
+                onClick={() => {
+                  applyAsset(asset);
+                  setAnchorEl(null);
+                }}
+              >
+                {asset.name}
+              </Button>
+            ))
+          )}
+        </Box>
+      </Popover>
+    </Box>
+  );
+}
+
 export function RadianceMediaSlots({
   manifest,
   operation,
@@ -660,6 +844,9 @@ export function RadianceMediaSlots({
   preparedFiles,
   captureFrame,
   extractRange,
+  parameters,
+  onSetParameter,
+  onClearParameter,
 }: RadianceMediaSlotsProps) {
   const assets = useAssetStore((state) => state.assets);
   const slots = referenceSlotsForOperation(manifest, operation);
@@ -688,6 +875,14 @@ export function RadianceMediaSlots({
           />
         );
       })}
+      {supportsContinuation(manifest, operation) ? (
+        <ExtendsSlot
+          manifest={manifest}
+          parameters={parameters ?? {}}
+          onSetParameter={onSetParameter}
+          onClearParameter={onClearParameter}
+        />
+      ) : null}
     </Box>
   );
 }
