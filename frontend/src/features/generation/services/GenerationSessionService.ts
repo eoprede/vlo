@@ -475,7 +475,6 @@ function samePublication(
     snapshot.workflow.nodes === next.nodes &&
     sameInputs(snapshot.inputs, next.inputs) &&
     sameEditableWidgets(snapshot.editableWidgets, next.editableWidgets) &&
-    JSON.stringify(snapshot.sections ?? []) === JSON.stringify(next.sections ?? []) &&
     snapshot.readiness.isLoading === next.readiness.isLoading &&
     snapshot.readiness.isReady === next.readiness.isReady &&
     snapshot.readiness.hasError === next.readiness.hasError &&
@@ -559,9 +558,6 @@ export class GenerationSessionService {
       }),
       inputs: Object.freeze([...publication.inputs]),
       editableWidgets: Object.freeze([...publication.editableWidgets]),
-      ...(publication.sections
-        ? { sections: Object.freeze([...publication.sections]) }
-        : {}),
       readiness: Object.freeze({ ...publication.readiness }),
       submission: Object.freeze({ ...publication.submission }),
     }) as GenerationSessionSnapshot;

@@ -16,6 +16,7 @@ from services.model_work import (
     get_model_work_coordinator,
 )
 from services.runtime_settings import (
+    get_radiance_endpoint,
     get_runtime_settings,
     update_runtime_settings,
 )
@@ -191,14 +192,19 @@ async def test_radiance_endpoint(request: Request):
             "Radiance test baseUrl must be a non-empty string",
             retryable=False,
         )
-    raw_key = body.get("apiKey")
-    if raw_key is not None and not isinstance(raw_key, str):
-        return error_response(
-            400,
-            "invalid_radiance_test_payload",
-            "Radiance test apiKey must be a string or null",
-            retryable=False,
-        )
+    if "apiKey" in body:
+        raw_key = body.get("apiKey")
+        if raw_key is not None and not isinstance(raw_key, str):
+            return error_response(
+                400,
+                "invalid_radiance_test_payload",
+                "Radiance test apiKey must be a string or null",
+                retryable=False,
+            )
+    else:
+        # Absent means "use the saved endpoint"; explicit null still means
+        # no key, so it must not fall back.
+        raw_key = get_radiance_endpoint()[1]
     base_url = raw_url.strip().rstrip("/")
     headers = {"Authorization": f"Bearer {raw_key}"} if raw_key else {}
     try:

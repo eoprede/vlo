@@ -41,17 +41,7 @@
 # git-ignored extension root, behind an on-disk presence check. They exercise
 # the seams rather than implementing them, so they are fixtures despite living
 # under the host spine above.
-/frontend/src/features/extensions/views/__tests__/MinimaxSubjectsConformance.test.tsx extension-surface=fixture
-/frontend/src/features/extensions/views/__tests__/MinimaxComposerConformance.test.tsx extension-surface=fixture
-/frontend/src/features/extensions/views/__tests__/minimaxPromptPackageLoader.ts extension-surface=fixture
 /frontend/src/features/extensions/views/__tests__/minimaxHostStubs.tsx extension-surface=fixture
-/frontend/src/features/extensions/views/__tests__/MinimaxRef2vConformance.test.tsx extension-surface=fixture
-/frontend/src/features/extensions/generation/__tests__/LoraPolicyConformance.test.tsx extension-surface=fixture
-/frontend/src/features/extensions/views/__tests__/minimaxRef2vLoader.ts extension-surface=fixture
-# The tracked, provider-neutral staged-editor fixture's suite: occurrence
-# identity and the draft commit reading, runnable in a clean checkout, unlike
-# the MiniMax suites above.
-/frontend/src/features/extensions/ui/__tests__/ReferencePromptConformance.test.tsx extension-surface=fixture
 
 # Distributed frontend adapters that dispatch or persist extension behaviour.
 # gradeSchema owns the V1 grade parameter contract that `api.color.grade` mirrors;
@@ -157,21 +147,13 @@
 /frontend/src/features/userAssets/api.ts extension-surface=adapter
 /frontend/src/features/userAssets/useAssetBrowserSelectionStore.ts extension-surface=adapter
 /frontend/src/features/generation/GenerationPanel.tsx extension-surface=adapter
-/frontend/src/features/generation/components/GenerationInputs.tsx extension-surface=adapter
-/frontend/src/features/generation/components/ComfyUIEditor.tsx extension-surface=adapter
-/frontend/src/features/generation/hooks/useGenerationPanel.ts extension-surface=adapter
 /frontend/src/features/generation/types.ts extension-surface=adapter
-/frontend/src/features/generation/utils/loraLoaderWidgets.ts extension-surface=adapter
-/frontend/src/features/generation/utils/nodeBypassWidgets.ts extension-surface=adapter
-/frontend/src/features/generation/utils/loraStacks.ts extension-surface=adapter
 # The owner-neutral generation session seam. Native panel controls and the
 # extension generation adapter share this transaction path, so a change here
 # changes both (docs/generation-native-extension-seams-plan.md §3.2, §4).
 /frontend/src/features/generation/services/GenerationSessionService.ts extension-surface=adapter
 /frontend/src/features/generation/services/generationSessionTypes.ts extension-surface=adapter
 /frontend/src/features/generation/services/generationSessionValidation.ts extension-surface=adapter
-/frontend/src/features/generation/services/workflowNodeCatalogue.ts extension-surface=adapter
-/frontend/src/features/generation/hooks/useGenerationSessionMount.ts extension-surface=adapter
 # The media half of that seam (docs/minimax-prompt-composer-extension-plan.md
 # §4, 1A-1B): the batch strip and the SDK projection describe the same slots by
 # these rules, and an SDK write is judged by the same drop predicates.
@@ -179,26 +161,14 @@
 /frontend/src/features/generation/utils/mediaInputAssets.ts extension-surface=adapter
 /frontend/src/features/generation/utils/audioSlotAssets.ts extension-surface=adapter
 /frontend/src/features/generation/utils/mediaInputItemOptions.ts extension-surface=adapter
-/frontend/src/features/generation/store/mediaInputActions.ts extension-surface=adapter
 # Occurrence identity (docs/minimax-ref2v-prompt-composer-plan.md §3.1): the
 # `itemId` an extension binds authored references to is minted and carried
 # here, so a change to its lifecycle silently retargets extension prose.
 /frontend/src/features/generation/utils/mediaItemIds.ts extension-surface=adapter
-# The staged inputs editor (docs/staged-generation-editor-plan.md). Split so a
-# draft's lifetime can be owned: the controller is what `api.generation
-# .createInputsDraft` hands an activation, and the field renderers are what
-# `runtime.generationUi.InputsDraftFields` draws with. The op vocabulary here is
-# mirrored by `ExtensionGenerationDraftOp`, and the renderers are the panel's
-# own — so a change to any of these changes what an extension stages or sees.
-/frontend/src/features/generation/draft/generationInputsDraft.ts extension-surface=adapter
-/frontend/src/features/generation/draft/generationInputsDraftController.ts extension-surface=adapter
-/frontend/src/features/generation/draft/useGenerationInputsDraft.ts extension-surface=adapter
-/frontend/src/features/generation/components/GenerationInputsDraftFields.tsx extension-surface=adapter
-/frontend/src/features/generation/components/generationInputFields.tsx extension-surface=adapter
+# Generation input controls rendered by the panel and the extension
+# generation adapter.
 /frontend/src/features/generation/components/MaskCropPaddingControl.tsx extension-surface=adapter
 /frontend/src/features/generation/components/SliderWithCustomOverride.tsx extension-surface=adapter
-/frontend/src/features/generation/services/workflowRules/pipelineWidgets.ts extension-surface=adapter
-/frontend/src/features/generation/components/generationInputFieldValues.ts extension-surface=adapter
 # The feature's front door: what the extension generation adapter may import at
 # all, the same role `panelUI/index.ts` plays for `runtime.panelUi`.
 /frontend/src/features/generation/index.ts extension-surface=adapter
@@ -211,7 +181,6 @@
 # The normalized graph-effect path (§3.3): the closed effect union, its source
 # attribution, and the queued-plan capture a future SDK effect surface would
 # have to project. Certified by N1.
-/frontend/src/features/generation/pipeline/generationGraphEffects.ts extension-surface=adapter
 /frontend/src/features/generation/pipeline/types.ts extension-surface=adapter
 # Submission contributors (generation-extension-surface-plan.md E2): the
 # owner-neutral registry, and the store that runs it once per submission and
@@ -219,27 +188,20 @@
 # generation pipeline here.
 /frontend/src/features/generation/services/generationSubmissionContributors.ts extension-surface=adapter
 /frontend/src/features/generation/services/GenerationPanelSectionRegistry.ts extension-surface=host
-/frontend/src/features/generation/components/GenerationPanelSectionHost.tsx extension-surface=adapter
 /frontend/src/features/extensions/components/frontendExtensionActivationContext.ts extension-surface=host
 /frontend/src/features/extensions/generation/ExtensionGenerationPanelSections.tsx extension-surface=adapter
-/frontend/src/features/extensions/generation/GenerationInputCapture.ts extension-surface=adapter
 /frontend/src/features/extensions/generation/ExtensionGenerationPanelSectionMount.tsx extension-surface=adapter
-/backend/services/workflow_rules/schema/models.py extension-surface=host
-/backend/services/workflow_rules/schema/resolved_workflow_rules.schema.json extension-surface=authoring
-/frontend/src/features/generation/services/workflowRules/generated.ts extension-surface=authoring
-/frontend/src/features/generation/store/executionStoreState.ts extension-surface=adapter
 # Native Radiance generation is the host-side adapter for the same panel and
 # delivery seams; keep its new call sites visible to extension-surface review.
 /frontend/src/features/generation/components/RadianceGenerationPanel.tsx extension-surface=adapter
 /frontend/src/features/generation/components/SizePresetPicker.tsx extension-surface=adapter
 /frontend/src/features/generation/components/GenerationExtensionHosts.tsx extension-surface=adapter
 /frontend/src/features/generation/components/RadianceMediaSlots.tsx extension-surface=adapter
+/frontend/src/features/generation/components/FramePickerDialog.tsx extension-surface=adapter
+/frontend/src/features/generation/components/ExtensionPanelSections.tsx extension-surface=adapter
 /frontend/src/features/generation/hooks/useRadianceGeneration.ts extension-surface=adapter
-/frontend/src/features/generation/hooks/useWorkflowRules.ts extension-surface=adapter
-/frontend/src/features/generation/services/workflowRulesApi.ts extension-surface=adapter
 /frontend/src/features/generation/pipeline/postprocessors/importAssets.ts extension-surface=adapter
 /frontend/src/features/generation/utils/radianceOutputImport.ts extension-surface=adapter
-/frontend/src/features/generation/store/jobStoreState.ts extension-surface=adapter
 /frontend/src/features/generation/services/radianceBackendApi.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/types.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/index.ts extension-surface=adapter
@@ -249,9 +211,9 @@
 /frontend/src/features/generation/radiance/session.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/regenerator.ts extension-surface=adapter
 /frontend/src/features/generation/radiance/settingsEvents.ts extension-surface=adapter
+/frontend/src/features/generation/radiance/mediaPrep.ts extension-surface=adapter
 /frontend/src/app/layout/RuntimeSettingsDialog.tsx extension-surface=adapter
 /backend/routers/radiance.py extension-surface=adapter
-/backend/routers/workflows.py extension-surface=adapter
 /backend/services/radiance/jobs.py extension-surface=adapter
 # Clone-time effect application (§N2b). The bridge decides which node ids are
 # addressable and which writes fail closed, so it defines what the effect union
@@ -365,36 +327,16 @@
 /.gitattributes extension-surface=governance
 /.github/workflows/ci.yml extension-surface=governance
 /AGENTS.md extension-surface=governance
-/docs/extension-system-plan.md extension-surface=governance
-/docs/trusted-extension-authority-plan.md extension-surface=governance
-/docs/trusted-extension-authority.md extension-surface=governance
-/docs/extension-look-and-filter-packs.md extension-surface=governance
-/docs/extension-shell-surfaces-plan.md extension-surface=governance
-/docs/extension-remaining-surfaces-plan.md extension-surface=governance
-/docs/extension-dogfooding-plan.md extension-surface=governance
-/docs/configurable-docking-and-dedicated-workspaces-plan.md extension-surface=governance
-/docs/todos/trusted-dynamic-menu-presentation.md extension-surface=governance
-/docs/source-aware-matrix-rain-filter-extension-plan.md extension-surface=governance
-/docs/grading-extension-surface-plan.md extension-surface=governance
-/docs/staged-generation-editor-plan.md extension-surface=governance
-/docs/generation-native-extension-seams-plan.md extension-surface=governance
-/docs/generation-extension-surface-plan.md extension-surface=governance
-/docs/extension-ui-surface-plan.md extension-surface=governance
-/docs/backend-extension-contract-plan.md extension-surface=governance
-/docs/skills/** extension-surface=governance
 /frontend/src/features/transformations/HOW_TO_ADD_TRANSFORMATION.md extension-surface=governance
 /frontend/src/core/shell/HOW_TO_ADD_A_MENU.md extension-surface=governance
 /frontend/src/features/transformations/README.md extension-surface=governance
-/docs/deep_dive/extensions-architecture-review.md extension-surface=governance
 /backend/config.py extension-surface=governance
 /frontend/vite.config.ts extension-surface=governance
 /frontend/eslint.config.js extension-surface=governance
 /package.json extension-surface=governance
 /scripts/check-extension-surface.mjs extension-surface=governance
 /scripts/check-extension-surface.test.mjs extension-surface=governance
-/frontend/src/features/generation/services/GenerationInputCapture.ts extension-surface=host
 /frontend/src/features/extensions/generation/ExtensionGenerationDraftCapture.tsx extension-surface=adapter
-/frontend/src/features/extensions/generation/__tests__/ExtensionGenerationDraftCapture.test.tsx extension-surface=adapter
 /frontend/src/features/generation/utils/mediaInputThumbnail.ts extension-surface=host
 /frontend/src/features/generation/utils/__tests__/mediaInputThumbnail.test.ts extension-surface=host
 

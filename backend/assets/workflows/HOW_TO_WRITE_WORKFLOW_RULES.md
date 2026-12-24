@@ -10,9 +10,6 @@ as the running example. It also covers the decisions an author will hit
 most often: exposing widgets, hiding widgets (and inputs), mask processing, and
 aspect ratio processing.
 
-For the pipeline runtime that actually consumes these sidecars, see
-[README.md](../../services/gen_pipeline/README.md).
-
 ---
 
 ## File Layout

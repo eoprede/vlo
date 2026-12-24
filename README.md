@@ -321,9 +321,8 @@ It should be possible for the majority of workflows to function with vlo as-is. 
 
 For details on how workflows interact with vlo — sidecars, widget exposure,
 aspect ratio processing, and the generation pipeline — see the
-[Workflow rule guide](backend/assets/workflows/HOW_TO_WRITE_WORKFLOW_RULES.md). The
-[default workflows](backend/assets/.config/default_workflows/) include working
-sidecar examples. A custom GPT is available [here](https://chatgpt.com/g/g-69f93b02dc108191a7b6cfed9dd6b08e-vlo-workflow-rules), into which you can plug in a workflow and request a rules file for if you need more complex functionality.
+[Workflow rule guide](backend/assets/workflows/HOW_TO_WRITE_WORKFLOW_RULES.md).
+A custom GPT is available [here](https://chatgpt.com/g/g-69f93b02dc108191a7b6cfed9dd6b08e-vlo-workflow-rules), into which you can plug in a workflow and request a rules file for if you need more complex functionality.
 
 The following nodes are used in some capacity in the default workflows. A
 ComfyUI installed by vlo already has them all except ComfyUI-WanVideoWrapper. For

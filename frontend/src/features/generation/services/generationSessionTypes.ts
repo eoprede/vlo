@@ -3,7 +3,6 @@ import type {
   GenerationWidgetTarget,
 } from "../pipeline/types";
 import type { WidgetValueType, WorkflowInputPresentation } from "../types";
-import type { WorkflowSection } from "./workflowRules";
 import type { GenerationCapturedMedia } from "../utils/capturedMedia";
 import type { Asset } from "../../../types/Asset";
 
@@ -210,7 +209,6 @@ export interface GenerationSessionSnapshot {
   readonly workflow: GenerationWorkflowSnapshot;
   readonly inputs: readonly GenerationInputSnapshot[];
   readonly editableWidgets: readonly GenerationEditableWidgetSnapshot[];
-  readonly sections?: readonly WorkflowSection[];
   readonly readiness: GenerationSessionReadiness;
   readonly submission: GenerationSessionSubmission;
 }
@@ -228,7 +226,6 @@ export interface GenerationSessionPublication {
   readonly nodes: readonly GenerationNodeSnapshot[];
   readonly inputs: readonly GenerationInputSnapshot[];
   readonly editableWidgets: readonly GenerationEditableWidgetSnapshot[];
-  readonly sections?: readonly WorkflowSection[];
   readonly readiness: GenerationSessionReadiness;
   readonly submission: GenerationSessionSubmission;
 }

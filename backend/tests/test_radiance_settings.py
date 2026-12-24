@@ -240,6 +240,31 @@ def test_radiance_test_returns_ok_with_model_count(
     assert provider_module._radiance_provider is before
 
 
+def test_radiance_test_uses_saved_api_key_when_absent_and_null_means_no_key(
+    settings_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime_settings.update_runtime_settings(radiance_api_key="saved-key")
+    stub = _StubRadianceHttp(response=httpx.Response(200, json={"data": []}))
+    _stub_httpx_client(monkeypatch, stub)
+
+    absent = settings_client.post(
+        "/app/settings/radiance-test", json={"baseUrl": "http://stub.test"}
+    )
+    assert absent.status_code == 200
+    assert absent.json() == {"ok": True, "models": 0}
+    assert stub.request is not None
+    assert stub.request.headers["Authorization"] == "Bearer saved-key"
+
+    explicit_null = settings_client.post(
+        "/app/settings/radiance-test",
+        json={"baseUrl": "http://stub.test", "apiKey": None},
+    )
+    assert explicit_null.status_code == 200
+    assert explicit_null.json() == {"ok": True, "models": 0}
+    assert stub.request is not None
+    assert "Authorization" not in stub.request.headers
+
+
 def test_radiance_test_unreachable_returns_ok_false(
     settings_client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
