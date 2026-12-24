@@ -587,6 +587,7 @@ function RadianceGenerationPanelView({
               references={controller.references}
               onChange={controller.setReferences}
               onPreparedFile={controller.setPreparedFile}
+              preparedFiles={controller.preparedFiles}
             />
           </PanelSection>
           {basicParameters.length > 0 ? (

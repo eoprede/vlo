@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Asset } from "../../../../types/Asset";
 import { useAssetStore } from "../../../userAssets";
@@ -196,6 +196,61 @@ describe("RadianceMediaSlots", () => {
     expect(props.onChange).toHaveBeenCalledWith([
       { assetId: "prepared_test_1", mediaKind: "reference" },
     ]);
+  });
+
+  it("renders a trimmed fragment in the reference-video grid after commit", async () => {
+    const fragment = new File(["video"], "clip-excerpt.mp4", { type: "video/mp4" });
+    const extractRange = vi.fn(async () => fragment);
+    const onPreparedFile = vi.fn();
+    const { props, rerender } = renderSlots({
+      references: [{ assetId: "vid-1", mediaKind: "reference" }],
+      extractRange,
+      onPreparedFile,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Trim fragment…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Extract fragment" }));
+
+    await waitFor(() => expect(props.onChange).toHaveBeenCalled());
+    expect(onPreparedFile).toHaveBeenCalledWith("prepared_test_1", fragment);
+
+    // Simulate the controller storing the prepared file and the parent
+    // committing the prepared reference, as in production.
+    rerender(
+      <RadianceMediaSlots
+        {...props}
+        references={[{ assetId: "prepared_test_1", mediaKind: "reference" }]}
+        preparedFiles={new Map([["prepared_test_1", fragment]])}
+      />,
+    );
+
+    const videoGrid = screen.getByTestId("radiance-slot-reference-video");
+    expect(
+      within(videoGrid).getByTestId("radiance-media-tile"),
+    ).toHaveAttribute("data-asset-id", "prepared_test_1");
+    expect(
+      screen
+        .getByTestId("radiance-slot-reference-image")
+        .querySelector('[data-testid="radiance-media-tile"]'),
+    ).toBeNull();
+  });
+
+  it("renders a captured frame in the reference-image grid", () => {
+    const png = new File(["png"], "captured.png", { type: "image/png" });
+    renderSlots({
+      references: [{ assetId: "prepared_test_1", mediaKind: "reference" }],
+      preparedFiles: new Map([["prepared_test_1", png]]),
+    });
+
+    const imageGrid = screen.getByTestId("radiance-slot-reference-image");
+    expect(
+      within(imageGrid).getByTestId("radiance-media-tile"),
+    ).toHaveAttribute("data-asset-id", "prepared_test_1");
+    expect(
+      screen
+        .getByTestId("radiance-slot-reference-video")
+        .querySelector('[data-testid="radiance-media-tile"]'),
+    ).toBeNull();
   });
 
   it("allows the same asset once per reference family", () => {

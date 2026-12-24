@@ -41,6 +41,8 @@ export interface RadianceMediaSlotsProps {
   references: RadianceReferenceInput[];
   onChange: (references: RadianceReferenceInput[]) => void;
   onPreparedFile?: (assetId: string, file: File) => void;
+  /** Prepared files by synthetic ID; their MIME type decides the family grid. */
+  preparedFiles?: ReadonlyMap<string, File>;
   captureFrame?: (asset: Asset, tick: number) => Promise<File>;
   extractRange?: (asset: Asset, startTicks: number, endTicks: number) => Promise<File>;
 }
@@ -126,28 +128,52 @@ function isImageSlot(slot: RadianceReferenceSlot): boolean {
   return slot.kind !== "song_guide";
 }
 
+/** Family of a prepared file, from its MIME type. */
+function preparedFileFamily(file: File | undefined): "image" | "video" | "audio" {
+  if (file?.type.startsWith("video/")) return "video";
+  if (file?.type.startsWith("audio/")) return "audio";
+  return "image";
+}
+
+function referenceFamily(
+  reference: RadianceReferenceInput,
+  assetsById: ReadonlyMap<string, Asset>,
+  preparedFiles: ReadonlyMap<string, File> | undefined,
+): "image" | "video" | "audio" {
+  const asset = assetsById.get(reference.assetId);
+  if (asset) return assetFamily(asset);
+  // Prepared IDs have no Asset: a trimmed fragment is video/* and a captured
+  // frame is image/*, so the file's MIME type keeps each in its own grid.
+  // Without preparedFiles (e.g. a standalone render) the old image default
+  // still applies.
+  return preparedFileFamily(preparedFiles?.get(reference.assetId));
+}
+
 /**
  * Family-aware slot membership: a `reference` belongs to the grid for its
- * asset's family (prepared IDs have no asset and default to the image grid),
- * so the same asset may appear once per family and each grid's limit counts
- * only its own family.
+ * asset's family (or its prepared file's MIME family), so the same asset may
+ * appear once per family and each grid's limit counts only its own family.
  */
 function referenceBelongsToSlot(
   reference: RadianceReferenceInput,
   slot: RadianceReferenceSlot,
   assetsById: ReadonlyMap<string, Asset>,
+  preparedFiles?: ReadonlyMap<string, File>,
 ): boolean {
   if (reference.mediaKind !== slot.kind) return false;
   if (slot.kind !== "reference" || slot.family === null) return true;
-  return assetFamily(assetsById.get(reference.assetId)) === slot.family;
+  return referenceFamily(reference, assetsById, preparedFiles) === slot.family;
 }
 
 function slotForReference(
   reference: RadianceReferenceInput,
   slots: readonly RadianceReferenceSlot[],
   assetsById: ReadonlyMap<string, Asset>,
+  preparedFiles?: ReadonlyMap<string, File>,
 ): RadianceReferenceSlot | undefined {
-  return slots.find((slot) => referenceBelongsToSlot(reference, slot, assetsById));
+  return slots.find((slot) =>
+    referenceBelongsToSlot(reference, slot, assetsById, preparedFiles),
+  );
 }
 
 async function resolveAssetFile(asset: Asset): Promise<File> {
@@ -386,6 +412,7 @@ interface MediaSlotGridProps {
   references: RadianceReferenceInput[];
   onChange: (references: RadianceReferenceInput[]) => void;
   onPreparedFile?: (assetId: string, file: File) => void;
+  preparedFiles?: ReadonlyMap<string, File>;
   captureFrame?: (asset: Asset, tick: number) => Promise<File>;
   extractRange?: (asset: Asset, startTicks: number, endTicks: number) => Promise<File>;
 }
@@ -397,6 +424,7 @@ function MediaSlotGrid({
   references,
   onChange,
   onPreparedFile,
+  preparedFiles,
   captureFrame,
   extractRange,
 }: MediaSlotGridProps) {
@@ -413,7 +441,7 @@ function MediaSlotGrid({
       acceptsAssetForSlot(asset, slot) &&
       !references.some(
         (reference) =>
-          referenceBelongsToSlot(reference, slot, assetsById) &&
+          referenceBelongsToSlot(reference, slot, assetsById, preparedFiles) &&
           reference.assetId === asset.id,
       ),
   );
@@ -444,7 +472,7 @@ function MediaSlotGrid({
     if (
       references.some(
         (reference) =>
-          referenceBelongsToSlot(reference, slot, assetsById) &&
+          referenceBelongsToSlot(reference, slot, assetsById, preparedFiles) &&
           reference.assetId === asset.id,
       )
     ) {
@@ -629,6 +657,7 @@ export function RadianceMediaSlots({
   references,
   onChange,
   onPreparedFile,
+  preparedFiles,
   captureFrame,
   extractRange,
 }: RadianceMediaSlotsProps) {
@@ -641,7 +670,8 @@ export function RadianceMediaSlots({
         const entries: SlotEntry[] = references
           .map((reference, index) => ({ reference, index }))
           .filter(
-            (entry) => slotForReference(entry.reference, slots, assetsById) === slot,
+            (entry) =>
+              slotForReference(entry.reference, slots, assetsById, preparedFiles) === slot,
           );
         return (
           <MediaSlotGrid
@@ -652,6 +682,7 @@ export function RadianceMediaSlots({
             references={references}
             onChange={onChange}
             onPreparedFile={onPreparedFile}
+            preparedFiles={preparedFiles}
             captureFrame={captureFrame}
             extractRange={extractRange}
           />
