@@ -442,6 +442,11 @@ def _fallback_parameters(
         fps_den = _capability_number(values, "video_fps_den")
         min_frames = _capability_number(values, "video_min_frames")
         max_frames = _capability_number(values, "video_max_frames")
+        max_long_frames = _capability_number(values, "video_max_long_frames")
+        if max_long_frames is not None and (
+            max_frames is None or max_long_frames > max_frames
+        ):
+            max_frames = max_long_frames
         fps = fps_num / fps_den if fps_num and fps_den else None
         min_seconds = min_frames / fps if min_frames is not None and fps else None
         max_seconds = max_frames / fps if max_frames is not None and fps else None
@@ -501,6 +506,19 @@ def _fallback_parameters(
             add("shift", "number")
         if _capability_number(values, "video_audio_shift") is not None:
             add("audio_shift", "number")
+        if _capability_flag(values, "video_continuation"):
+            max_overlap = _capability_number(
+                values, "video_continuation_max_overlap_chunks"
+            )
+            add("continuation_id", "string", nullable=True)
+            add(
+                "overlap_chunks",
+                "integer",
+                minimum=1,
+                maximum=3 if max_overlap is None else max_overlap,
+                default=2,
+                advanced=True,
+            )
 
     if _capability_flag(values, "chat") and _capability_flag(values, "reasoning"):
         efforts = tuple(

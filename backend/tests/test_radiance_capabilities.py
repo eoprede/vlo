@@ -311,6 +311,96 @@ def test_fallback_forwards_video_ref_caps_as_maximum() -> None:
     validate_capability_manifest(manifest)
 
 
+def test_fallback_exposes_long_maximum_and_continuation_parameters() -> None:
+    manifest = normalize_capability_manifest(
+        "minimax-h3-ref2va",
+        {
+            "id": "minimax-h3-ref2va",
+            "capabilities": {
+                "video_generation": True,
+                "video_min_frames": 124,
+                "video_max_frames": 345,
+                "video_max_long_frames": 1450,
+                "video_fps_num": 24,
+                "video_fps_den": 1,
+                "video_continuation": True,
+                "video_continuation_max_overlap_chunks": 3,
+            },
+        },
+    )
+
+    parameters = {parameter.name: parameter for parameter in manifest.parameters}
+    assert parameters["seconds"].minimum == pytest.approx(124 / 24)
+    assert parameters["seconds"].maximum == pytest.approx(1450 / 24)
+    continuation_id = parameters["continuation_id"]
+    assert continuation_id.data_type == "string"
+    assert continuation_id.nullable is True
+    overlap_chunks = parameters["overlap_chunks"]
+    assert overlap_chunks.data_type == "integer"
+    assert overlap_chunks.minimum == 1
+    assert overlap_chunks.maximum == 3
+    assert overlap_chunks.default == 2
+    assert overlap_chunks.advanced is True
+    validate_capability_manifest(manifest)
+
+
+def test_fallback_continuation_defaults_overlap_maximum_to_three() -> None:
+    manifest = normalize_capability_manifest(
+        "minimax-h3-ref2va",
+        {
+            "capabilities": {
+                "video_generation": True,
+                "video_continuation": True,
+            }
+        },
+    )
+
+    parameters = {parameter.name: parameter for parameter in manifest.parameters}
+    assert parameters["overlap_chunks"].maximum == 3
+    validate_capability_manifest(manifest)
+
+
+def test_fallback_omits_continuation_parameters_without_flag() -> None:
+    manifest = normalize_capability_manifest(
+        "minimax-h3-ref2va",
+        {
+            "capabilities": {
+                "video_generation": True,
+                "video_max_frames": 345,
+                "video_max_long_frames": 1450,
+                "video_fps_num": 24,
+                "video_fps_den": 1,
+                "video_continuation_max_overlap_chunks": 3,
+            },
+        },
+    )
+
+    parameters = {parameter.name: parameter for parameter in manifest.parameters}
+    assert "continuation_id" not in parameters
+    assert "overlap_chunks" not in parameters
+    assert parameters["seconds"].maximum == pytest.approx(1450 / 24)
+    validate_capability_manifest(manifest)
+
+
+def test_fallback_ignores_long_maximum_below_short_maximum() -> None:
+    manifest = normalize_capability_manifest(
+        "minimax-h3-ref2va",
+        {
+            "capabilities": {
+                "video_generation": True,
+                "video_max_frames": 345,
+                "video_max_long_frames": 200,
+                "video_fps_num": 24,
+                "video_fps_den": 1,
+            },
+        },
+    )
+
+    parameters = {parameter.name: parameter for parameter in manifest.parameters}
+    assert parameters["seconds"].maximum == pytest.approx(345 / 24)
+    validate_capability_manifest(manifest)
+
+
 def test_fallback_preserves_reasoning_effort_choices_for_text_models() -> None:
     manifest = normalize_capability_manifest(
         "text-model",
