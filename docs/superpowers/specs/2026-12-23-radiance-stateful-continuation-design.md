@@ -62,7 +62,9 @@ crossfaded on the final step. But:
   not silently degrade to `t2va`.
 - `first_frame` conflicts with continuation (both are window-0 pins);
   `last_frame` is allowed (final window only). References stay allowed on
-  every window, as today.
+  every window, as today. `latent_upscale` is rejected entirely on
+  continuation requests for now (window 0 must run at full size; see
+  below).
 
 ## Approaches considered
 
@@ -101,7 +103,8 @@ retained) and the request echoes `continuation_id` / `overlap_chunks`.
 
 Validation: unknown/expired id → 404/410-style error naming
 `continuation_id`; model or size mismatch → error; `overlap_chunks` out of
-range → error; `first_frame` + `continuation_id` → error.
+range → error; `first_frame` + `continuation_id` → error;
+`latent_upscale` + `continuation_id` → error.
 
 ### Radiance internals
 
@@ -168,12 +171,16 @@ range → error; `first_frame` + `continuation_id` → error.
 - `provider.py` / `jobs.py`: reuse the existing `job_id` /
   `radiance_job_id` in the delivery manifest as the continuation handle;
   no separate alias needed.
-- Frontend: an **Extend** action on a completed video generation opens a
-  new generation pre-filled with the same model, size and steps,
-  `continuation_id` set, `overlap_chunks: 2`, prompt empty, and seed
-  pre-filled as previous seed + 1 (editable). Completed continuation
-  clips are appended to the timeline directly — no frame trimming, since
-  Radiance does not emit the overlap (see decode-start offset).
+- Frontend: beside the existing reference/keyframe drop slots, a single
+  **extends** drop slot (video only). Dropping a video there sets
+  `continuation_id` to the Radiance job that produced it, with
+  `overlap_chunks: 2` (editable) and seed pre-filled as previous seed + 1
+  (editable). The slot only accepts assets that carry a retained Radiance
+  job id (recorded on import from a completed video generation); a
+  file-imported video has no latent tail, so the slot refuses it with a
+  "no latent retained" note. Completed continuation clips are appended
+  to the timeline directly — no frame trimming, since Radiance does not
+  emit the overlap (see decode-start offset).
 - No changes to the extension SDK surface; this is a native Radiance
   adapter feature. Add `.gitattributes` adapter entries for
   `backend/services/radiance/{capabilities,requests,provider}.py`
