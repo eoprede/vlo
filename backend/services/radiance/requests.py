@@ -371,6 +371,28 @@ def _build_payload(
         payload[field_name] = value
         supplied.add(name)
 
+    continuation_parameter = definitions.get("continuation_id")
+    continuation_field = (
+        continuation_parameter.api_field
+        if continuation_parameter is not None
+        else "continuation_id"
+    )
+    # Null/empty continuation_id means "no continuation", matching the
+    # parameter's optional nullable contract.
+    continuation_supplied = "continuation_id" in supplied and payload.get(
+        continuation_field
+    ) not in (None, "")
+    if continuation_supplied:
+        if operation != "video":
+            raise ValueError("continuation_id is only supported for video requests")
+        if any(
+            item.kind == "keyframe" and item.position != "last"
+            for item in media_items
+        ):
+            raise ValueError(
+                "continuation_id cannot be combined with a first_frame keyframe"
+            )
+
     video_task = _video_task(media_items) if operation == "video" else None
     if video_task is not None:
         task_parameter = definitions.get("task")

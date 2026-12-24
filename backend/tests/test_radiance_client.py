@@ -12,8 +12,14 @@ from services.radiance.requests import (
     RadianceGenerationRequest,
     RadianceVideoJob,
     ResolvedRadianceMedia,
+    build_image_request,
+    build_video_request,
 )
-from services.radiance.types import UNSET, RadianceCapabilityManifest
+from services.radiance.types import (
+    UNSET,
+    RadianceCapabilityManifest,
+    RadianceParameterDefinition,
+)
 from scripts import validate_radiance
 
 
@@ -510,3 +516,104 @@ async def test_cancel_video_waits_for_provider_stop() -> None:
         await client.cancel_video("job-1", poll_interval=0)
 
     assert polls == 2
+
+
+def _continuation_manifest() -> RadianceCapabilityManifest:
+    return RadianceCapabilityManifest(
+        model="model",
+        parameters=(
+            RadianceParameterDefinition(
+                name="prompt", data_type="string", required=True
+            ),
+            RadianceParameterDefinition(
+                name="continuation_id", data_type="string", nullable=True
+            ),
+            RadianceParameterDefinition(
+                name="overlap_chunks",
+                data_type="integer",
+                minimum=1,
+                maximum=3,
+                default=2,
+            ),
+        ),
+    )
+
+
+def test_video_request_passes_continuation_parameters_through() -> None:
+    request = RadianceGenerationRequest(
+        model="model",
+        prompt="continue",
+        operation="video",
+        parameters={"continuation_id": "job-source", "overlap_chunks": 3},
+    )
+
+    payload = build_video_request(request, _continuation_manifest())
+
+    assert payload["continuation_id"] == "job-source"
+    assert payload["overlap_chunks"] == 3
+
+
+@pytest.mark.parametrize("position", ["first", None])
+def test_video_request_rejects_first_frame_keyframe_with_continuation(
+    tmp_path: Path,
+    position: str | None,
+) -> None:
+    reference = RadianceAssetReference("first", "keyframe", position=position)
+    request = RadianceGenerationRequest(
+        model="model",
+        prompt="continue",
+        operation="video",
+        parameters={"continuation_id": "job-source"},
+        references=(reference,),
+        resolved_media=(
+            ResolvedRadianceMedia(
+                reference.asset_id,
+                reference.kind,
+                tmp_path / "first.png",
+                "image/png",
+                position=reference.position,
+            ),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="first_frame"):
+        build_video_request(request, _continuation_manifest())
+
+
+def test_video_request_allows_last_frame_keyframe_with_continuation(
+    tmp_path: Path,
+) -> None:
+    reference = RadianceAssetReference("last", "keyframe", position="last")
+    request = RadianceGenerationRequest(
+        model="model",
+        prompt="continue",
+        operation="video",
+        parameters={"continuation_id": "job-source"},
+        references=(reference,),
+        resolved_media=(
+            ResolvedRadianceMedia(
+                reference.asset_id,
+                reference.kind,
+                tmp_path / "last.png",
+                "image/png",
+                position=reference.position,
+            ),
+        ),
+    )
+
+    payload = build_video_request(request, _continuation_manifest())
+
+    assert payload["continuation_id"] == "job-source"
+    assert payload["last_frame"].path == tmp_path / "last.png"
+
+
+def test_image_request_rejects_continuation_id() -> None:
+    request = RadianceGenerationRequest(
+        model="model",
+        prompt="still",
+        operation="video",
+        parameters={"continuation_id": "job-source"},
+    )
+
+    with pytest.raises(ValueError, match="continuation_id"):
+        build_image_request(request, _continuation_manifest())
