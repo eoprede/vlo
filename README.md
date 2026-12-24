@@ -169,10 +169,10 @@ give vlo the `/mnt/...` path to the same checkout. See
 
 ### Manual install (development)
 
-Prerequisites for the manual path: git, Python 3.10 or newer, and Node.js
+Prerequisites for the manual path: git, Python 3.11 or newer, and Node.js
 20.19+ or 22.13+ (includes npm).
 
-It is recommended to set up a Python virtual environment (`venv`) before installing dependencies and to run all commands within that environment. Use Python 3.10 or newer.
+It is recommended to set up a Python virtual environment (`venv`) before installing dependencies and to run all commands within that environment. Use Python 3.11 or newer.
 
 Linux / macOS:
 
@@ -321,9 +321,8 @@ It should be possible for the majority of workflows to function with vlo as-is. 
 
 For details on how workflows interact with vlo — sidecars, widget exposure,
 aspect ratio processing, and the generation pipeline — see the
-[Workflow rule guide](backend/assets/workflows/HOW_TO_WRITE_WORKFLOW_RULES.md). The
-[default workflows](backend/assets/.config/default_workflows/) include working
-sidecar examples. A custom GPT is available [here](https://chatgpt.com/g/g-69f93b02dc108191a7b6cfed9dd6b08e-vlo-workflow-rules), into which you can plug in a workflow and request a rules file for if you need more complex functionality.
+[Workflow rule guide](backend/assets/workflows/HOW_TO_WRITE_WORKFLOW_RULES.md).
+A custom GPT is available [here](https://chatgpt.com/g/g-69f93b02dc108191a7b6cfed9dd6b08e-vlo-workflow-rules), into which you can plug in a workflow and request a rules file for if you need more complex functionality.
 
 The following nodes are used in some capacity in the default workflows. A
 ComfyUI installed by vlo already has them all except ComfyUI-WanVideoWrapper. For
@@ -346,6 +345,12 @@ python scripts/install-comfyui-nodes.py
 - https://github.com/kosinkadink/ComfyUI-VideoHelperSuite
 - https://github.com/kijai/ComfyUI-KJNodes
 <!-- comfyui-custom-nodes:end -->
+
+The **Video → Enhance → LTX2.5 Refine Details / Restore** workflows require a
+current ComfyUI-LTXVideo with `LTXVTiledFusionSampler`, `LTXVGetTilingSizes`, and
+streaming IC-LoRA guides. Update that node pack and restart ComfyUI if these
+nodes or inputs are missing. Each workflow's how-to covers its tile sizes,
+output resolution, and adapter downloads.
 
 When vlo launches ComfyUI itself, it passes `--enable-manager` and
 `--preview-method latent2rgb`, so ComfyUI-Manager is available and sampling streams

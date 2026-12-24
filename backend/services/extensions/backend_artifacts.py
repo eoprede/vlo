@@ -376,7 +376,10 @@ class BackendArtifactStore:
             and expected.st_ino == observed.st_ino
             and expected.st_size == observed.st_size
             and expected.st_mtime_ns == observed.st_mtime_ns
-            and expected.st_ctime_ns == observed.st_ctime_ns
+            and (
+                os.name == "nt"
+                or expected.st_ctime_ns == observed.st_ctime_ns
+            )
         )
 
     @staticmethod

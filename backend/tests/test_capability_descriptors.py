@@ -23,7 +23,6 @@ import pytest
 
 from services.ai_models.capabilities import (
     BEATS_CAPABILITY_ID,
-    COMFYUI_CAPABILITY_ID,
     CapabilityDescriptor,
     CapabilityState,
     DeviceSpec,
@@ -559,30 +558,6 @@ def test_the_frontend_capability_ids_match_the_registry() -> None:
 
     declared = set(re.findall(r'"([^"]+)"', block.group(1)))
     assert declared == set(list_capability_ids())
-
-
-# --------------------------------------------------------------------------
-# ComfyUI keeps its hand-written provider
-# --------------------------------------------------------------------------
-
-
-def test_comfyui_is_registered_the_hand_written_way(
-    fake_environment: _FakeEnvironment,
-    capability_dirs: dict[str, Path],
-) -> None:
-    comfyui = get_provider(COMFYUI_CAPABILITY_ID)
-
-    assert isinstance(comfyui, CapabilityProvider)
-    assert not isinstance(comfyui, DescriptorProvider)
-    assert COMFYUI_CAPABILITY_ID not in {
-        descriptor.id for descriptor in descriptors()
-    }
-
-    # And it still serialises alongside the descriptor-built ones.
-    payload = capabilities_payload()
-    ids = [capability["id"] for capability in payload["capabilities"]]
-    assert ids[-1] == COMFYUI_CAPABILITY_ID
-    assert ids[:-1] == [descriptor.id for descriptor in descriptors()]
 
 
 # --------------------------------------------------------------------------

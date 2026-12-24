@@ -42,6 +42,13 @@ export type GeneratedCreationInput =
       timelineSelection?: TimelineSelection;
       /** Set only on the abridged index copy: the stripped selection's start tick. */
       timelineSelectionStart?: number;
+      /**
+       * The slot received a single frame captured from the selection, not the
+       * rendered range. Kept beside the selection rather than read from its
+       * `isPoint`, because the abridged index copy strips the selection body
+       * and "Send to Timeline" must still prefer a range input over a frame.
+       */
+      isFrame?: true;
       miniEditorEdit?: GeneratedMiniEditorEdit;
       /** Per-item audio inclusion for a batch reference video. */
       includeEmbeddedAudio?: boolean;
@@ -136,6 +143,38 @@ export type MaskCropMetadata =
       scale: number;
     };
 
+/**
+ * Provider-owned generation provenance persisted with a Radiance asset.
+ * The wire fields intentionally mirror the backend manifest so serialization
+ * does not merge submitted, overridden, and resolved values.
+ */
+export interface RadianceGenerationManifest {
+  generation_id?: string;
+  provider?: string;
+  model?: string;
+  model_revision?: string | null;
+  prompt?: string;
+  operation?: string;
+  submitted_parameters?: Record<string, unknown>;
+  overridden_parameters?: Record<string, unknown>;
+  resolved_parameters?: Record<string, unknown>;
+  seed?: unknown;
+  reference_asset_ids?: string[];
+  lora_selections?: Record<string, unknown>;
+  lora_weights?: Record<string, unknown>;
+  radiance_job_id?: string | null;
+  job_id?: string | null;
+  client_submission_id?: string | null;
+  capability_manifest_version?: number | string | null;
+  generated_at?: number;
+  generation_timestamp?: number;
+  output_filename?: string | null;
+  media_metadata?: Record<string, unknown>;
+  project_id?: string | null;
+  status?: string;
+  [key: string]: unknown;
+}
+
 export interface GeneratedCreationMetadata {
   source: "generated";
   workflowName: string;
@@ -145,6 +184,21 @@ export interface GeneratedCreationMetadata {
   replayState?: GeneratedCreationReplayState;
   maskCropMetadata?: MaskCropMetadata;
   generationMaskAssetId?: string;
+  /**
+   * Pixels of this asset the attached generation mask is grown by when
+   * placed: how far the workflow repainted past the mask, from its
+   * `generation_mask` rules. Absent means no grow. Set on import from
+   * {@link sampledMaskGrow}.
+   */
+  generationMaskGrow?: number;
+  /**
+   * The same grow in the pixels the workflow sampled at. Resolved before
+   * submission so the backend delivery manifest carries it; import derives
+   * {@link generationMaskGrow} from it.
+   */
+  sampledMaskGrow?: number;
+  /** Radiance's complete generation manifest, retained independently of ComfyUI replay data. */
+  radianceManifest?: RadianceGenerationManifest;
   /** The ComfyUI API prompt (node_id → {class_type, inputs}) that was executed. */
   comfyuiPrompt?: Record<string, unknown>;
   /** The authored ComfyUI visual workflow graph (LiteGraph format) used for editing/replay. */
@@ -167,6 +221,14 @@ export interface ExtractedAudioClipMetadata {
   transformedOffset: number;
   transformations: ClipTransform[];
 }
+
+/**
+ * How a mask asset stores coverage. `binary`: coverage at or above half is
+ * inside. `tsdf8_k8`: a truncated signed distance band, level
+ * `127.5 - 8 * d` with d in pixels, negative inside
+ * (docs/mask-distance-field-plan.md). Absent means `binary`.
+ */
+export type MaskAssetEncoding = "binary" | "tsdf8_k8";
 
 export type CreationMetadata =
   | { source: "uploaded" }
@@ -210,6 +272,7 @@ export type CreationMetadata =
       maskClipId: string;
       pointCount: number;
       sourceHash: string;
+      maskEncoding?: MaskAssetEncoding;
     }
   | {
       source: "sam_audio";

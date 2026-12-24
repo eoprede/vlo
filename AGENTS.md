@@ -210,7 +210,7 @@ sites in `.gitattributes`.
 - Backend tests live under `backend/tests/`.
 - From the repository root: `npm run test:backend` (or `backend/.venv/bin/python -m pytest backend`).
 - From `backend/`: `.venv/bin/python -m pytest`.
-- Use the venv interpreter (`backend/.venv/bin/python` from the root, `.venv/bin/python` from `backend/`) — not a bare `python3.x` path, which breaks whenever the venv's Python is upgraded.
+- Use the venv interpreter (`backend/.venv/bin/python` from the root, `.venv/bin/python` from `backend/`) — not a bare `python3.x` path, which breaks whenever the venv's Python is upgraded. The venv is managed with `uv` from `backend/` (`uv sync`, `uv run pytest …`, `uv pip` for extras; `uv sync` creates/refreshes `.venv`), consistent with the Radiance plans; no bare `pip`/`python -m venv`.
 - During iteration, prefer focused runs for the files or `-k` patterns you are touching. From the root: `backend/.venv/bin/python -m pytest backend/tests/test_foo.py -k pattern`. From `backend/`: `.venv/bin/python -m pytest tests/test_foo.py -k pattern`.
 - For coverage on the area you changed, run `npm run test:backend:coverage`. It requires `pytest-cov`; install it into the venv with `backend/.venv/bin/python -m pip install -e "backend[dev]"`.
 - Some managed sandboxes deny the Unix-socket write that `asyncio` uses to

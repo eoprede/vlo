@@ -23,7 +23,6 @@ import { ExtensionApprovalGate } from "../features/extensions";
 import { ExtensionModalHost } from "../features/extensions/ui/publicApi";
 import { MenuHostMount } from "../core/shell/MenuHostMount";
 import { NotificationHostMount } from "../core/shell/NotificationHostMount";
-import { ComfyUiSetupPrompt } from "./layout/ComfyUiSetupPrompt";
 import { AppSettingsMenu } from "./layout/AppSettingsMenu";
 
 // 1. Lazy load the heavy editor to separate it from the initial bundle
@@ -100,7 +99,6 @@ export function App() {
       {/* App-wide, not editor-wide: activation diagnostics and background work
           both start before a project is open. */}
       <NotificationHostMount />
-      <ComfyUiSetupPrompt />
     </ThemeProvider>
   );
 }

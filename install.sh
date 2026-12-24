@@ -442,7 +442,7 @@ try_python_path() {
     local candidate_source="$2"
 
     [ -x "$candidate_python" ] || return 1
-    if ! "$candidate_python" -c "import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 10) else 1)" \
+    if ! "$candidate_python" -c "import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 11) else 1)" \
         >/dev/null 2>&1; then
         return 1
     fi
@@ -460,7 +460,7 @@ find_vlo_python() {
 prompt_install_vlo_python() {
     local answer
 
-    warn "No compatible Python 3.10+ runtime was found."
+    warn "No compatible Python 3.11+ runtime was found."
     info "vlo can install Python ${VLO_PYTHON_VERSION} into:"
     info "  ${VLO_PYTHON_INSTALL_DIR}"
     info "This install is per-user and vlo-managed."
@@ -470,7 +470,7 @@ prompt_install_vlo_python() {
     ask_yes_no "Install vlo-managed Python ${VLO_PYTHON_VERSION} now? [Y/n]: " y answer
 
     if [ "$answer" != "yes" ]; then
-        error "Python 3.10+ is required but was not installed."
+        error "Python 3.11+ is required but was not installed."
         exit 1
     fi
     install_vlo_python
@@ -676,6 +676,17 @@ mkdir -p "$SCRIPT_DIR/projects"
 mkdir -p "$SCRIPT_DIR/backend/assets/models/sams"
 
 write_profile_marker
+
+# -- 8. ComfyUI-vlo version --------------------------------------------
+#
+# Report only. ComfyUI is a separate install, often running and possibly not
+# one vlo created, so the installer never changes it; this is how an update
+# tells the user their node pack has fallen behind vlo's workflows.
+
+printf '\n'
+if ! (cd "$SCRIPT_DIR/backend" && "$VENV_PY" -m services.comfyui.node_pack_versions); then
+    warn "Could not check the ComfyUI-vlo version."
+fi
 
 # -- Done ------------------------------------------------------------
 

@@ -1,10 +1,10 @@
 [project]
 name = "vlo-backend"
-version = "0.3.1"
+version = "0.3.2"
 description = "vlo video editor backend"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-    "fastapi",
+    "fastapi==0.168.3",
     "uvicorn[standard]",
     "python-multipart",
     "pydantic",
@@ -42,7 +42,7 @@ dev = [
 # re-run the generator.
 [tool.sync-backend-requirements]
 test-light = [
-    "fastapi",
+    "fastapi==0.168.3",
     "uvicorn[standard]",
     "python-multipart",
     "pydantic",

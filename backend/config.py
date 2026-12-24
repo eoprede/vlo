@@ -33,12 +33,27 @@ EXTENSION_STATE_DIR = Path(
 PROJECTS_ROOT.mkdir(parents=True, exist_ok=True)
 RUNTIME_ROOT.mkdir(parents=True, exist_ok=True)
 
-# ComfyUI configuration
-COMFYUI_URL = os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188")
-_comfyui_install_dir = os.environ.get("COMFYUI_INSTALL_DIR", "").strip()
-COMFYUI_INSTALL_DIR = (
-    Path(_comfyui_install_dir).expanduser() if _comfyui_install_dir else None
+def _read_radiance_queue_limit(name: str, default: int, minimum: int) -> int:
+    raw_value = os.environ.get(name, "").strip()
+    if not raw_value:
+        return default
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if value < minimum:
+        raise ValueError(f"{name} must be at least {minimum}")
+    return value
+
+
+# Radiance is called only by the backend; browsers use the /radiance routes.
+RADIANCE_URL = (
+    os.environ.get("RADIANCE_URL", "").strip()
+    or "http://192.168.1.110:8000/"
 )
+RADIANCE_API_KEY = os.environ.get("RADIANCE_API_KEY", "").strip() or None
+RADIANCE_MAX_ACTIVE = _read_radiance_queue_limit("RADIANCE_MAX_ACTIVE", 1, 1)
+RADIANCE_MAX_PENDING = _read_radiance_queue_limit("RADIANCE_MAX_PENDING", 8, 0)
 
 SAM2_DEVICE = os.environ.get("SAM2_DEVICE", "auto").strip() or "auto"
 

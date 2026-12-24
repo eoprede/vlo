@@ -2,7 +2,7 @@ import type {
   GenerationEffectJsonValue,
   GenerationWidgetTarget,
 } from "../pipeline/types";
-import type { WidgetValueType } from "../types";
+import type { WidgetValueType, WorkflowInputPresentation } from "../types";
 import type { GenerationCapturedMedia } from "../utils/capturedMedia";
 import type { Asset } from "../../../types/Asset";
 
@@ -144,6 +144,8 @@ export interface GenerationInputSnapshot {
   readonly label: string;
   readonly description?: string;
   readonly inputType: "text" | "image" | "video" | "audio";
+  /** Panel presentation retained for grouped draft rendering. */
+  readonly presentation?: WorkflowInputPresentation;
   /** Present for text inputs only. */
   readonly value?: string;
   /** Repeatable (batch) media inputs only. */

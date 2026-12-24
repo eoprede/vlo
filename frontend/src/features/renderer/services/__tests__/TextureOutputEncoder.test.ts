@@ -1,5 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Application, Texture } from "pixi.js";
+import type {
+  Application,
+  Container as PixiContainer,
+  ExtractSystem,
+  ICanvas,
+  ObservablePoint,
+  Sprite as PixiSprite,
+  Texture,
+} from "pixi.js";
+import type {
+  AudioBufferSource,
+  BufferTarget,
+  CanvasSource,
+  Mp4OutputFormat,
+  Output as MediabunnyOutput,
+} from "mediabunny";
+import { fake } from "../../../../testUtils/libraryFakes";
 import { ExportFileTarget } from "../ExportFileTarget";
 import type { ExportDiagnostic } from "../exportDiagnostics";
 import {
@@ -19,9 +35,6 @@ interface DeferredAdd {
   reject: (reason: unknown) => void;
   promise: Promise<void>;
 }
-interface ColorTaggedVideoEncoderConfig extends VideoEncoderConfig {
-  colorSpace?: VideoColorSpaceInit;
-}
 const addCalls: DeferredAdd[] = [];
 const mp4Options: Array<{ fastStart: false | "in-memory" }> = [];
 const outputs: Array<{ finalize: ReturnType<typeof vi.fn>; cancel: ReturnType<typeof vi.fn> }> = [];
@@ -36,42 +49,47 @@ const canvasSourceConfigs: Array<{
   ) => void;
 }> = [];
 
-vi.mock("pixi.js", () => ({
-  Container: class {
-    addChild = vi.fn();
-    destroy = vi.fn();
-  },
-  Sprite: class {
-    anchor = { set: vi.fn() };
-  },
-}));
+vi.mock("pixi.js", async () => {
+  const { fake } = await import("../../../../testUtils/libraryFakes");
+  return {
+    Container: class implements Partial<PixiContainer> {
+      addChild = vi.fn<PixiContainer["addChild"]>();
+      destroy = vi.fn<PixiContainer["destroy"]>();
+    },
+    Sprite: class implements Partial<PixiSprite> {
+      anchor = fake<ObservablePoint>({ set: vi.fn<ObservablePoint["set"]>() });
+    },
+  };
+});
 
 vi.mock("../../utils/outputTransformStack", () => ({
   applyOutputTransformStack: vi.fn(),
 }));
 
 vi.mock("mediabunny", () => ({
-  Output: class {
+  Output: class implements Partial<MediabunnyOutput> {
     constructor() { outputs.push(this); }
-    addVideoTrack = vi.fn();
-    addAudioTrack = vi.fn();
-    start = vi.fn().mockResolvedValue(undefined);
-    cancel = vi.fn().mockResolvedValue(undefined);
-    finalize = vi.fn().mockResolvedValue(undefined);
+    addVideoTrack = vi.fn<MediabunnyOutput["addVideoTrack"]>();
+    addAudioTrack = vi.fn<MediabunnyOutput["addAudioTrack"]>();
+    start = vi.fn<MediabunnyOutput["start"]>().mockResolvedValue(undefined);
+    cancel = vi.fn<MediabunnyOutput["cancel"]>().mockResolvedValue(undefined);
+    finalize = vi.fn<MediabunnyOutput["finalize"]>().mockResolvedValue(undefined);
   },
-  Mp4OutputFormat: class {
-    constructor(options: { fastStart: false | "in-memory" }) { mp4Options.push(options); }
+  Mp4OutputFormat: class implements Partial<Mp4OutputFormat> {
+    constructor(options: ConstructorParameters<typeof Mp4OutputFormat>[0]) {
+      mp4Options.push(options as { fastStart: false | "in-memory" });
+    }
   },
   WebMOutputFormat: class {},
-  BufferTarget: class {
+  BufferTarget: class implements Partial<BufferTarget> {
     buffer = new ArrayBuffer(1);
   },
   StreamTarget: class {},
-  CanvasSource: class {
+  CanvasSource: class implements Partial<CanvasSource> {
     constructor(_canvas: HTMLCanvasElement, config: (typeof canvasSourceConfigs)[number]) {
       canvasSourceConfigs.push(config);
     }
-    add = vi.fn(() => {
+    add = vi.fn<CanvasSource["add"]>(() => {
       let resolve!: () => void;
       let reject!: (reason: unknown) => void;
       const promise = new Promise<void>((res, rej) => {
@@ -81,17 +99,19 @@ vi.mock("mediabunny", () => ({
       addCalls.push({ resolve, reject, promise });
       return promise;
     });
-    close = vi.fn().mockResolvedValue(undefined);
+    close = vi.fn<CanvasSource["close"]>().mockResolvedValue(undefined);
   },
-  AudioBufferSource: class {
-    add = vi.fn();
-    close = vi.fn();
+  AudioBufferSource: class implements Partial<AudioBufferSource> {
+    add = vi.fn<AudioBufferSource["add"]>();
+    close = vi.fn<AudioBufferSource["close"]>();
   },
 }));
 
 const flushMicrotasks = async () => {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  // Drain nested promise chains without relying on Windows timer clamping.
+  for (let turn = 0; turn < 20; turn += 1) {
+    await Promise.resolve();
+  }
 };
 
 /** Resolves true once `promise` settles, false if it is still pending. */
@@ -430,24 +450,58 @@ describe("TextureOutputEncoder encode backpressure window", () => {
     mp4Encoder.dispose();
   });
 
-  it("tags AVC encoder and MP4 decoder metadata as BT.709/sRGB", async () => {
+  it.each([true, false])("preserves MP4 encoder color metadata with fullRange=%s", async (fullRange) => {
     const encoder = new TextureOutputEncoder(app, 30, [definition]);
     await encoder.start();
 
-    const config = {} as ColorTaggedVideoEncoderConfig;
+    const codec = "avc1.42001f";
+    const config: VideoEncoderConfig = { codec, width: 1280, height: 720 };
     canvasSourceConfigs[0].onEncoderConfig?.(config);
-    expect(config.colorSpace).toEqual({
-      primaries: "bt709",
-      transfer: "iec61966-2-1",
-      matrix: "bt709",
-      fullRange: false,
-    });
+    expect(config).not.toHaveProperty("colorSpace");
 
-    const metadata = {
-      decoderConfig: {},
-    } as EncodedVideoChunkMetadata;
+    const colorSpace = {
+      fullRange,
+      primaries: "bt709",
+      transfer: "bt709",
+      matrix: "smpte170m",
+    } satisfies VideoColorSpaceInit;
+    const metadata: EncodedVideoChunkMetadata = { decoderConfig: { codec, colorSpace } };
     canvasSourceConfigs[0].onEncodedPacket?.({}, metadata);
-    expect(metadata.decoderConfig?.colorSpace).toEqual(config.colorSpace);
+    expect(metadata.decoderConfig?.colorSpace).toEqual(colorSpace);
+  });
+
+  it.each([undefined, null])("omits the MP4 color tag when range is %s", async (fullRange) => {
+    const encoder = new TextureOutputEncoder(app, 30, [definition]);
+    await encoder.start();
+
+    const decoderConfig: VideoDecoderConfig = {
+      codec: "avc1.42001f",
+      description: new Uint8Array([1, 0x42, 0, 0x1f]),
+      colorSpace: { primaries: "bt709", fullRange },
+    };
+    const { codec, description } = decoderConfig;
+    canvasSourceConfigs[0].onEncodedPacket?.({}, { decoderConfig });
+    expect(decoderConfig).toEqual({ codec, description });
+  });
+
+  it.each([true, false, null, undefined])("preserves WebM encoder color metadata with fullRange=%s", async (fullRange) => {
+    const encoder = new TextureOutputEncoder(app, 30, [{ ...definition, format: "webm" }]);
+    await encoder.start();
+
+    const codec = "vp09.00.31.08";
+    const config: VideoEncoderConfig = { codec, width: 1280, height: 720 };
+    canvasSourceConfigs[0].onEncoderConfig?.(config);
+    expect(config).not.toHaveProperty("colorSpace");
+
+    const colorSpace = {
+      primaries: "smpte170m",
+      transfer: "smpte170m",
+      matrix: "smpte170m",
+      fullRange,
+    } satisfies VideoColorSpaceInit;
+    const metadata: EncodedVideoChunkMetadata = { decoderConfig: { codec, colorSpace } };
+    canvasSourceConfigs[0].onEncodedPacket?.({}, metadata);
+    expect(metadata.decoderConfig?.colorSpace).toEqual(colorSpace);
   });
 
   it("throttles once the window is full and resumes when the oldest drains", async () => {
@@ -505,9 +559,7 @@ describe("TextureOutputEncoder encode backpressure window", () => {
     await encoder.start();
     const config: VideoEncoderConfig = { codec: "avc1.42001f", width: 320, height: 180 };
     canvasSourceConfigs[0].onEncoderConfig?.(config);
-    expect(diagnostics[0]).toMatchObject({ kind: "encoder-config", config: {
-      codec: config.codec, colorSpace: { primaries: "bt709" },
-    } });
+    expect(diagnostics[0]).toMatchObject({ kind: "encoder-config", config });
     const clock = vi.spyOn(performance, "now");
     try {
       clock.mockReturnValue(100);
@@ -624,5 +676,161 @@ describe("TextureOutputEncoder encode backpressure window", () => {
     await expect(encoder.addTextureFrame(texture, 1, 1 / 30)).rejects.toThrow(
       "oldest boom",
     );
+  });
+});
+
+describe("TextureOutputEncoder blank-output probe", () => {
+  const texture = {} as unknown as Texture;
+  const definition: OutputVideoDefinition = {
+    id: "mask",
+    format: "mp4",
+    contentProbe: "non_black_pixels",
+  };
+
+  /** A canvas whose 2D context is whatever the test needs to read back. */
+  function canvasWith(context: () => unknown): ICanvas {
+    return fake<ICanvas>({
+      width: 1,
+      height: 1,
+      // getContext is overloaded per context id; only "2d" is read.
+      getContext: context as ICanvas["getContext"],
+    });
+  }
+
+  function rgba(...pixels: Array<[number, number, number, number]>) {
+    return new Uint8Array(pixels.flat());
+  }
+
+  async function encodeFrames(
+    renderer: Record<string, unknown>,
+    frameCount = 1,
+    outputDefinition: OutputVideoDefinition = definition,
+  ) {
+    const app = {
+      canvas: {} as HTMLCanvasElement,
+      renderer: { render: vi.fn(), ...renderer },
+    } as unknown as Application;
+    const encoder = new TextureOutputEncoder(app, 30, [outputDefinition]);
+    try {
+      await encoder.start();
+      for (let frame = 0; frame < frameCount; frame += 1) {
+        await encoder.addTextureFrame(texture, frame / 30, 1 / 30);
+        addCalls.at(-1)!.resolve();
+      }
+      return (await encoder.finalize()).analyses;
+    } finally {
+      encoder.dispose();
+    }
+  }
+
+  function webgl(frames: Uint8Array[]) {
+    const readPixels = vi.fn(
+      (_x: number, _y: number, _w: number, _h: number, _f: number, _t: number, out: Uint8Array) => {
+        out.set(frames.shift() ?? new Uint8Array(out.length));
+      },
+    );
+    return {
+      gl: {
+        drawingBufferWidth: 2,
+        drawingBufferHeight: 1,
+        RGBA: 1,
+        UNSIGNED_BYTE: 2,
+        readPixels,
+      },
+      readPixels,
+    };
+  }
+
+  beforeEach(() => {
+    addCalls.length = 0;
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("flags an export whose frames are all black, ignoring alpha", async () => {
+    const { gl } = webgl([
+      rgba([0, 0, 0, 255], [0, 0, 0, 0]),
+      rgba([0, 0, 0, 128], [0, 0, 0, 255]),
+    ]);
+    await expect(encodeFrames({ gl }, 2)).resolves.toEqual({
+      mask: { hasVisibleContent: false },
+    });
+  });
+
+  it("stops probing once any channel shows content", async () => {
+    const { gl, readPixels } = webgl([
+      rgba([0, 0, 0, 255], [0, 0, 1, 255]),
+    ]);
+    await expect(encodeFrames({ gl }, 3)).resolves.toEqual({
+      mask: { hasVisibleContent: true },
+    });
+    expect(readPixels).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to Pixi pixel extraction when WebGL readback fails", async () => {
+    const gl = {
+      drawingBufferWidth: 1,
+      drawingBufferHeight: 1,
+      readPixels: vi.fn(() => {
+        throw new Error("context lost");
+      }),
+    };
+    const extract = fake<ExtractSystem>({
+      pixels: vi.fn<ExtractSystem["pixels"]>(() => ({
+        pixels: new Uint8ClampedArray(rgba([0, 9, 0, 255])),
+        width: 1,
+        height: 1,
+      })),
+    });
+    await expect(encodeFrames({ gl, extract })).resolves.toEqual({
+      mask: { hasVisibleContent: true },
+    });
+    expect(extract.pixels).toHaveBeenCalled();
+  });
+
+  it("falls back to an extracted canvas when pixel extraction fails", async () => {
+    const canvas = canvasWith(() => ({
+      getImageData: () => ({ data: rgba([0, 0, 0, 255]) }),
+    }));
+    const extract = fake<ExtractSystem>({
+      pixels: vi.fn<ExtractSystem["pixels"]>(() => {
+        throw new Error("unsupported");
+      }),
+      canvas: vi.fn<ExtractSystem["canvas"]>(() => canvas),
+    });
+    await expect(encodeFrames({ extract })).resolves.toEqual({
+      mask: { hasVisibleContent: false },
+    });
+  });
+
+  it.each([
+    ["no readback API", {}],
+    ["a zero-size drawing buffer", { gl: { drawingBufferWidth: 0, drawingBufferHeight: 0, readPixels: vi.fn() } }],
+    [
+      "a canvas without a 2D context",
+      { extract: fake<ExtractSystem>({ canvas: () => canvasWith(() => null) }) },
+    ],
+    [
+      "a canvas extraction failure",
+      {
+        extract: fake<ExtractSystem>({
+          canvas: () => {
+            throw new Error("tainted");
+          },
+        }),
+      },
+    ],
+  ])("reports no analysis when content cannot be measured (%s)", async (_label, renderer) => {
+    await expect(encodeFrames(renderer, 2)).resolves.toEqual({});
+  });
+
+  it("does not probe outputs that did not ask for it", async () => {
+    const { gl, readPixels } = webgl([]);
+    await expect(
+      encodeFrames({ gl }, 1, { id: "video", format: "mp4" }),
+    ).resolves.toEqual({});
+    expect(readPixels).not.toHaveBeenCalled();
   });
 });

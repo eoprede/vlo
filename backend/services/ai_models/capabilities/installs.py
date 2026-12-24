@@ -31,7 +31,6 @@ path does not exist and the absence of both tools means no runnable plan.
 from __future__ import annotations
 
 import os
-import shlex
 import shutil
 import subprocess
 import threading
@@ -53,6 +52,7 @@ from .profiles import (
     backend_python_executable,
     get_profile,
     uv_executable,
+    _shell_quote,
 )
 
 
@@ -103,7 +103,7 @@ class InstallPlan:
         rendered from the argv itself rather than written out a second time.
         """
 
-        return shlex.join(self.argv)
+        return " ".join(_shell_quote(argument) for argument in self.argv)
 
     def to_json(self) -> dict[str, Any]:
         return {

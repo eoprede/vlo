@@ -17,7 +17,6 @@ export type {
 export type {
   RuntimeStatus,
   BackendRuntimeStatus,
-  ComfyUiRuntimeStatus,
   Sam2RuntimeStatus,
 } from "./RuntimeStatus";
 export type {

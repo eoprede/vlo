@@ -94,28 +94,18 @@ export default defineConfig(({ mode }) => {
         }
       : undefined;
 
-  // Backend now owns all ComfyUI UI/API/WS passthrough routes.
+  // Only VLO's backend routes are proxied; Radiance is called by the backend.
   const proxiedBackendPaths = [
     "/app",
     "/downloads",
     "/sam2",
     "/sam-audio",
     "/beats",
-    "/comfyui-frame",
-    "/comfy",
-    "/scripts",
+    "/radiance",
+    "/workflows",
     "/extensions",
-    "/api",
-    "/prompt",
-    "/queue",
-    "/view",
-    "/upload",
-    "/object_info",
-    "/embeddings",
-    "/system_stats",
-    "/history",
-    "/internal",
-    "/ws",
+    "/projects",
+    "/static",
   ];
 
   const proxy = Object.fromEntries(
@@ -176,6 +166,10 @@ export default defineConfig(({ mode }) => {
       globals: true,
       environment: "jsdom",
       setupFiles: "./src/setupTests.ts",
+      // V8 coverage plus a worker per core runs tests several times slower
+      // than a plain run, so sub-second tests can cross the 5 s default. Every
+      // coverage script sets COVERAGE_STAGE; the plain lane keeps the default.
+      ...(process.env.COVERAGE_STAGE ? { testTimeout: 20_000 } : {}),
       // Playwright specs stay out of Vitest, while e2e/__tests__ pins the
       // Node-side fixture harness against production persistence schemas.
       // `*.perf.test.*` files are the timing lane (`npm run bench:timeline`),

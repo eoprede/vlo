@@ -195,32 +195,12 @@ def unloaded_runtimes():
 
 @pytest.fixture
 def offline_app_status(monkeypatch: pytest.MonkeyPatch):
-    """Stub everything ``/app/status`` touches except the AI capabilities.
-
-    ComfyUI is answered offline and the hardware/settings payloads are fixed,
-    so what the test observes is exactly the capability-derived half.
-    """
-
-    import httpx
+    """Stub hardware and settings while leaving capability derivation intact."""
 
     import main
     from services.hardware import VramInfo
 
-    class OfflineClient:
-        async def get(self, _path, timeout=None):
-            raise httpx.RequestError(
-                "offline",
-                request=httpx.Request("GET", "http://127.0.0.1:8188/system_stats"),
-            )
-
-    async def fake_get_http_client():
-        return OfflineClient()
-
     monkeypatch.setattr(main, "detect_local_vram", lambda: VramInfo(total_mb=24576))
-    monkeypatch.setattr(main, "get_comfyui_url", lambda: "http://127.0.0.1:8188")
-    monkeypatch.setattr(main, "get_comfyui_url_error", lambda: None)
-    monkeypatch.setattr(main, "get_http_client", fake_get_http_client)
-    monkeypatch.setattr(main, "is_comfyui_model_downloads_enabled", lambda: True)
     monkeypatch.setattr(
         main,
         "build_public_settings_payload",

@@ -412,6 +412,13 @@ function sameRepeatable(
   );
 }
 
+function samePresentation(
+  left: GenerationInputSnapshot["presentation"],
+  right: GenerationInputSnapshot["presentation"],
+): boolean {
+  return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+}
+
 function sameInputs(
   left: readonly GenerationInputSnapshot[],
   right: readonly GenerationInputSnapshot[],
@@ -428,6 +435,7 @@ function sameInputs(
       input.description === other.description &&
       input.inputType === other.inputType &&
       input.value === other.value &&
+      samePresentation(input.presentation, other.presentation) &&
       sameRepeatable(input.repeatable, other.repeatable) &&
       // Attaching, reordering, clearing, or toggling a reference has to
       // republish: the media projection is the only thing that carries it, and

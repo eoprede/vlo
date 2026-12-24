@@ -47,6 +47,8 @@ export interface GenerationJobOutput {
   subfolder: string;
   type: string;
   viewUrl: string;
+  download_url?: string;
+  mime_type?: string;
 }
 
 export interface AspectRatioProcessingRequested {
@@ -130,6 +132,12 @@ export interface GenerationJob {
   usesSaveImageWebsocketOutputs?: boolean;
   saveImageWebsocketNodeIds?: ReadonlySet<string>;
   preparedMaskFile?: File | null;
+  /** Provider identity lets shared store actions use the correct backend API. */
+  provider?: "radiance";
+  radianceStatus?: import("./radiance/types").RadianceGenerationStatus;
+  generationId?: string;
+  operation?: import("./radiance/types").RadianceOperation;
+  model?: string;
 }
 
 /**

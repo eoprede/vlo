@@ -54,6 +54,8 @@ export interface GenerationSubmissionContext {
 export interface GenerationSubmissionWorkflowExpectation {
   readonly sourceId: string | null;
   readonly instanceId: string | null;
+  /** Optional structural identity for callers that can provide it. */
+  readonly fingerprint?: string;
 }
 
 export interface GenerationSubmissionContributor {
@@ -370,7 +372,9 @@ export class GenerationSubmissionContributorRegistry {
     if (
       expected &&
       (expected.sourceId !== session.workflow.sourceId ||
-        expected.instanceId !== session.workflow.instanceId)
+        expected.instanceId !== session.workflow.instanceId ||
+        (expected.fingerprint !== undefined &&
+          expected.fingerprint !== session.workflow.fingerprint))
     ) {
       return unavailable(
         "the mounted session describes a different workflow than this submission.",

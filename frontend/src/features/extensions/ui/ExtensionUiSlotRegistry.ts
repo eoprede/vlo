@@ -272,6 +272,25 @@ export class ExtensionUiContributionRegistry {
       );
   }
 
+  listSlotIds(): ExtensionUiSlotId[] {
+    return [
+      ...new Set(
+        this.registry
+          .list()
+          .filter(
+            (entry) =>
+              entry.definition.kind === "notice" ||
+              entry.definition.kind === "trusted-react",
+          )
+          .map(
+            (entry) =>
+              (entry.definition as RuntimeUiSlotDefinition)
+                .slot as ExtensionUiSlotId,
+          ),
+      ),
+    ];
+  }
+
   getActiveModal(): ActiveExtensionModal | null {
     const active = this.activeModal;
     if (!active) return null;

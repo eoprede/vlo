@@ -840,13 +840,16 @@ export function startVloBridge({ app, api, windowObject = window }) {
     workflowRevisions.set(active, getWorkflowRevision(active) + 1);
   }
 
+  // An open workflow tab is deliberately not a readiness condition: ComfyUI
+  // can boot with zero tabs (last tab closed, empty restore), and injection is
+  // what opens one. Gating on a tab deadlocked the handshake in `booting`.
   function isAppReady() {
     try {
       const manager = app?.extensionManager;
       return (
         typeof app?.handleFile === "function" &&
         Boolean(app.canvas) &&
-        Boolean(manager?.workflow?.activeWorkflow) &&
+        Boolean(manager?.workflow) &&
         manager.spinner !== true
       );
     } catch {
@@ -873,6 +876,15 @@ export function startVloBridge({ app, api, windowObject = window }) {
       await sleep(windowObject, APP_READY_POLL_MS);
     }
     return false;
+  }
+
+  async function waitForActiveWorkflow(timeoutMs = WORKFLOW_ACTIVE_TIMEOUT_MS) {
+    const deadline = Date.now() + timeoutMs;
+    while (!stopped && Date.now() < deadline) {
+      if (getActiveWorkflow()) return true;
+      await sleep(windowObject, APP_READY_POLL_MS);
+    }
+    return getActiveWorkflow() !== null;
   }
 
   function post(message) {
@@ -1435,6 +1447,15 @@ export function startVloBridge({ app, api, windowObject = window }) {
   async function dropAsset(payload) {
     if (!(await waitForAppReady())) {
       throw new BridgeRuntimeError("app-not-ready", "ComfyUI is not ready");
+    }
+    // Readiness no longer implies a tab; a drop with none would land in a
+    // canvas graph no workflow owns. Wait briefly first: a zero-tab boot gets
+    // its tab from vlo's injection moments after `ready`.
+    if (!(await waitForActiveWorkflow())) {
+      throw new BridgeRuntimeError(
+        "workflow-unavailable",
+        "No ComfyUI workflow is open. Open a workflow tab in ComfyUI, then drop again.",
+      );
     }
     const clientX = Number(payload?.clientX);
     const clientY = Number(payload?.clientY);

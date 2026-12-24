@@ -8,6 +8,19 @@ import { ExportFileTarget } from "../ExportFileTarget";
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import type { Mock } from "vitest";
 import { Application, Container } from "pixi.js";
+import type {
+  ObservablePoint,
+  RenderOptions,
+  Renderer,
+  Sprite,
+  Texture as PixiTexture,
+} from "pixi.js";
+import type {
+  AudioBufferSource,
+  BufferTarget,
+  CanvasSource,
+  Output,
+} from "mediabunny";
 import { RenderGroupOrchestrator } from "../RenderGroupOrchestrator";
 import { TrackRenderEngine } from "../TrackRenderEngine";
 import { AdjustmentEffectResolver } from "../AdjustmentEffectResolver";
@@ -20,6 +33,7 @@ import type {
 import type { Component } from "../../../../types/Components";
 import type { Asset } from "../../../../types/Asset";
 import { TICKS_PER_SECOND } from "../../../timeline";
+import { useDebugStore } from "../../../../shared/debug/useDebugStore";
 import { extensionTransformationRegistry } from "../../../transformations/extensions/ExtensionTransformationRegistry";
 import {
   createCompositeBakeKey,
@@ -54,78 +68,85 @@ interface MockWorker {
 
 // Mock PixiJS
 vi.mock("pixi.js", async () => {
-  const actual = await vi.importActual("pixi.js");
+  const actual = await vi.importActual<typeof import("pixi.js")>("pixi.js");
+  const { fake } = await import("../../../../testUtils/libraryFakes");
+  const point = (x = 1, y = 1) =>
+    fake<ObservablePoint>({
+      // Mirrors Pixi's ObservablePoint.set(x, y = x).
+      set: vi.fn<ObservablePoint["set"]>(function (
+        this: ObservablePoint,
+        nextX = 0,
+        nextY = nextX,
+      ) {
+        this.x = nextX;
+        this.y = nextY;
+        return this;
+      }),
+      x,
+      y,
+    });
   return {
     ...actual,
-    Application: class MockApplication {
-      stage = {
-        addChild: vi.fn(),
-        scale: { set: vi.fn(), x: 1, y: 1 },
-        sortChildren: vi.fn(),
+    Application: class MockApplication implements Partial<Application> {
+      stage = fake<Container>({
+        addChild: vi.fn<Container["addChild"]>(),
+        scale: point(),
+        sortChildren: vi.fn<Container["sortChildren"]>(),
         sortableChildren: false,
-      };
-      renderer = {
+      });
+      renderer = fake<Renderer>({
         width: 0,
         height: 0,
-        render: vi.fn(),
-      };
-      canvas = document.createElement("canvas");
-      init = vi.fn(async (opts) => {
-        this.renderer.width = opts.width;
-        this.renderer.height = opts.height;
-        this.canvas.width = opts.width;
-        this.canvas.height = opts.height;
+        // render is overloaded; the exporter passes a single options object.
+        render: vi.fn<(options: Container | RenderOptions) => void>(),
       });
-      destroy = vi.fn();
-      render = vi.fn();
+      canvas = document.createElement("canvas");
+      init = vi.fn<Application["init"]>(async (opts?: { width?: number; height?: number }) => {
+        const size = { width: opts?.width ?? 0, height: opts?.height ?? 0 };
+        Object.assign(this.renderer, size);
+        this.canvas.width = size.width;
+        this.canvas.height = size.height;
+      });
+      destroy = vi.fn<Application["destroy"]>();
+      render = vi.fn<Application["render"]>();
     },
-    Container: class MockContainer {
-      scale = {
-        // Mirrors Pixi's ObservablePoint.set(x, y = x).
-        set: vi.fn(function (
-          this: { x: number; y: number },
-          x: number,
-          y: number = x,
-        ) {
-          this.x = x;
-          this.y = y;
-        }),
-        x: 1,
-        y: 1,
-      };
-      addChild = vi.fn();
-      sortChildren = vi.fn();
+    Container: class MockContainer implements Partial<Container> {
+      scale = point();
+      addChild = vi.fn<Container["addChild"]>();
+      sortChildren = vi.fn<Container["sortChildren"]>();
       sortableChildren = false;
-      destroy = vi.fn();
-      removeFromParent = vi.fn();
+      destroy = vi.fn<Container["destroy"]>();
+      removeFromParent = vi.fn<Container["removeFromParent"]>();
     },
-    Sprite: class MockSprite {
-      anchor = { set: vi.fn() };
-      position = { set: vi.fn() };
-      scale = { set: vi.fn() };
-      pivot = { set: vi.fn() };
+    Sprite: class MockSprite implements Partial<Sprite> {
+      anchor = point(0, 0);
+      position = point(0, 0);
+      scale = point();
+      pivot = point(0, 0);
       rotation = 0;
       alpha = 1;
       tint = 0xffffff;
-      blendMode = "normal";
-      filters = null;
-      texture = null;
-      destroy = vi.fn();
+      blendMode = "normal" as const;
+      filters = null as unknown as Sprite["filters"];
+      texture = null as unknown as PixiTexture;
+      destroy = vi.fn<Sprite["destroy"]>();
       visible = true;
-      setMask = vi.fn();
-      addChild = vi.fn();
+      setMask = vi.fn<Sprite["setMask"]>();
+      addChild = vi.fn<Sprite["addChild"]>();
     },
     RenderTexture: {
-      create: vi.fn(({ width, height }) => ({
-        width,
-        height,
-        resize: vi.fn(),
-        destroy: vi.fn(),
-      })),
+      create: vi.fn(({ width, height }: { width: number; height: number }) =>
+        fake<import("pixi.js").RenderTexture>({
+          width,
+          height,
+          resize: vi.fn<import("pixi.js").RenderTexture["resize"]>(),
+          destroy: vi.fn<import("pixi.js").RenderTexture["destroy"]>(),
+        }),
+      ),
     },
     Texture: {
-      from: vi.fn(() => ({ destroy: vi.fn() })),
-      EMPTY: "empty",
+      from: vi.fn(() => fake<PixiTexture>({ destroy: vi.fn<PixiTexture["destroy"]>() })),
+      EMPTY: fake<PixiTexture>({ destroy: vi.fn<PixiTexture["destroy"]>() }),
     },
   };
 });
@@ -176,29 +197,26 @@ vi.mock("../aacEncoderFallback", () => ({
 
 vi.mock("mediabunny", () => {
   return {
-    Output: class {
-      constructor() {}
-      addVideoTrack = vi.fn();
-      addAudioTrack = vi.fn();
-      start = vi.fn();
-      cancel = vi.fn().mockResolvedValue(undefined);
-      finalize = vi.fn();
+    Output: class implements Partial<Output> {
+      addVideoTrack = vi.fn<Output["addVideoTrack"]>();
+      addAudioTrack = vi.fn<Output["addAudioTrack"]>();
+      start = vi.fn<Output["start"]>();
+      cancel = vi.fn<Output["cancel"]>().mockResolvedValue(undefined);
+      finalize = vi.fn<Output["finalize"]>();
     },
     Mp4OutputFormat: class {},
     WebMOutputFormat: class {},
-    BufferTarget: class {
+    BufferTarget: class implements Partial<BufferTarget> {
       buffer = new ArrayBuffer(1);
     },
     StreamTarget: class {},
-    CanvasSource: class {
-      constructor() {}
-      add = vi.fn();
-      close = vi.fn();
+    CanvasSource: class implements Partial<CanvasSource> {
+      add = vi.fn<CanvasSource["add"]>();
+      close = vi.fn<CanvasSource["close"]>();
     },
-    AudioBufferSource: class {
-      constructor() {}
-      add = vi.fn();
-      close = vi.fn();
+    AudioBufferSource: class implements Partial<AudioBufferSource> {
+      add = vi.fn<AudioBufferSource["add"]>();
+      close = vi.fn<AudioBufferSource["close"]>();
     },
   };
 });
@@ -1106,6 +1124,52 @@ describe("ExportRenderer", () => {
 
     presentFrameSpy.mockRestore();
     renderer.dispose();
+  });
+
+  it("times setup and the render under a debug label only in debug mode", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const config = {
+      logicalWidth: 1920,
+      logicalHeight: 1080,
+      outputWidth: 640,
+      outputHeight: 360,
+      debugLabel: "frame capture",
+    };
+    const projectData = {
+      tracks: [{ id: "t1", type: "visual", isVisible: true }] as TimelineTrack[],
+      clips: [],
+      assets: [],
+      duration: 96000 * 0.1,
+      fps: 30,
+    } satisfies ProjectData;
+    const renderStill = async () => {
+      const renderer = await ExportRenderer.create(config);
+      Object.defineProperty((renderer as unknown as TestExportRenderer).app.canvas, "toBlob", {
+        value: (callback: BlobCallback) => callback(new Blob(["frame"])),
+        configurable: true,
+      });
+      await renderer.renderStill(projectData, config, 0);
+    };
+    const lines = () => info.mock.calls.map((call: unknown[]) => call.join(" "));
+
+    try {
+      await renderStill();
+      expect(info).not.toHaveBeenCalled();
+
+      useDebugStore.getState().setDebugMode(true);
+      await renderStill();
+      expect(lines().every((line) => line.startsWith("[Export debug: frame capture]"))).toBe(true);
+      expect(lines().some((line) => line.includes("renderer ready (640x360)"))).toBe(true);
+      expect(lines().filter((line) => line.includes("completed"))).toHaveLength(1);
+
+      // A renderer disposed without rendering still closes its log.
+      info.mockClear();
+      (await ExportRenderer.create(config)).dispose();
+      expect(lines().filter((line) => line.includes("cancelled"))).toHaveLength(1);
+    } finally {
+      useDebugStore.getState().setDebugMode(false);
+      info.mockRestore();
+    }
   });
 
   it("registers visual tracks with the orchestrator and syncs once per video frame", async () => {

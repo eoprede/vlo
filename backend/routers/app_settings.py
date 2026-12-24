@@ -4,30 +4,20 @@ import asyncio
 import logging
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 
 from api_errors import error_response
-from services.comfyui.comfyui_client import get_comfyui_url, set_comfyui_url
 from services.hardware import HIGH_VRAM_THRESHOLD_MB, VramInfo, detect_local_vram
-from services.comfyui.local_runtime import (
-    ComfyuiPythonEnvironmentRequired,
-    DirectoryPickerBusyError,
-    comfyui_local_runtime,
-    get_cached_comfyui_install_verification,
-    pick_directory,
-    verify_comfyui_install,
-)
 from services.model_work import (
     LEDGER_GAP,
     LOCAL_GPU_RESOURCE,
     get_model_work_coordinator,
-    is_comfyui_gpu_local,
 )
 from services.runtime_settings import (
+    get_radiance_endpoint,
     get_runtime_settings,
-    should_prompt_for_comfyui_install_dir,
-    should_prompt_for_high_vram,
     update_runtime_settings,
 )
 from services.menu_layouts import (
@@ -44,38 +34,15 @@ router = APIRouter(prefix="/app", tags=["app-settings"])
 
 def build_public_settings_payload(
     vram_info: VramInfo | None = None,
-    *,
-    verify_install_dir: bool = False,
 ) -> dict[str, Any]:
     settings = get_runtime_settings()
     resolved_vram = vram_info if vram_info is not None else detect_local_vram()
-    install_dir = settings.get("comfyui_install_dir")
-    install_verification = None
-    if install_dir:
-        install_verification = (
-            verify_comfyui_install(install_dir)
-            if verify_install_dir
-            else get_cached_comfyui_install_verification(install_dir)
-        )
 
     return {
         "settings": {
-            "workflowMode": settings["workflow_mode"],
-            "comfyuiUrl": get_comfyui_url(),
-            "comfyuiInstallDir": install_dir,
-            "comfyuiInstallVerification": install_verification,
-            "highVramPromptStatus": settings.get("high_vram_prompt_status"),
-            "comfyuiInstallDirPromptStatus": settings.get(
-                "comfyui_install_dir_prompt_status",
-            ),
-            # Whether ComfyUI shares this machine's GPU. "auto" keeps the
-            # hostname inference, which misclassifies LAN hosts, containers,
-            # WSL bridges, and tunnels — hence the explicit override.
-            "comfyuiGpuLocality": settings.get("comfyui_gpu_locality", "auto"),
-            "comfyuiGpuLocalityResolved": "local" if is_comfyui_gpu_local() else "remote",
-            # Expert override; unsafe without per-job VRAM estimates, because
-            # total VRAM cannot establish that two arbitrary workloads fit.
             "modelWorkLeaseWidth": settings.get("model_work_lease_width", 1),
+            "radianceBaseUrl": settings.get("radiance_base_url", ""),
+            "hasRadianceApiKey": bool(settings.get("radiance_api_key")),
         },
         "hardware": {
             "vram": {
@@ -85,23 +52,47 @@ def build_public_settings_payload(
             },
             "highVramThresholdMb": HIGH_VRAM_THRESHOLD_MB,
         },
-        "recommendations": {
-            "shouldPromptForHighVram": should_prompt_for_high_vram(
-                resolved_vram.total_mb,
-            ),
-            "shouldPromptForComfyuiInstallDir": should_prompt_for_comfyui_install_dir(),
-        },
+        "recommendations": {},
     }
 
 
-def _optional_string(payload: dict[str, Any], key: str) -> str | None:
-    value = payload.get(key)
-    return value if isinstance(value, str) else None
+
+def _snapshot_is_busy(snapshot: Any) -> bool:
+    """True when a queue snapshot reports any active or pending job."""
+    for attr in ("active_count", "pending_count"):
+        value = getattr(snapshot, attr, None)
+        if isinstance(value, int) and not isinstance(value, bool):
+            if value > 0:
+                return True
+    for attr in ("active_jobs", "pending_jobs", "active", "pending"):
+        value = getattr(snapshot, attr, None)
+        if isinstance(value, (list, tuple)) and value:
+            return True
+    if isinstance(snapshot, dict):
+        for key in ("active_count", "pending_count"):
+            value = snapshot.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                return True
+        for key in ("active", "pending", "active_jobs", "pending_jobs"):
+            value = snapshot.get(key)
+            if isinstance(value, (list, tuple)) and value:
+                return True
+    return False
+
+
+def _radiance_is_busy() -> bool:
+    # Imported here so a PATCH never instantiates the provider just to check.
+    from services.radiance import provider as radiance_provider
+
+    current = radiance_provider._radiance_provider
+    if current is None:
+        return False
+    return _snapshot_is_busy(current.queue_snapshot())
 
 
 @router.get("/settings")
 async def get_app_settings():
-    return build_public_settings_payload(verify_install_dir=True)
+    return build_public_settings_payload()
 
 
 @router.patch("/settings")
@@ -115,31 +106,9 @@ async def patch_app_settings(request: Request):
             retryable=False,
         )
 
-    comfyui_url = _optional_string(body, "comfyuiUrl")
-    if comfyui_url is not None:
-        try:
-            await set_comfyui_url(comfyui_url)
-        except ValueError as exc:
-            return error_response(
-                400,
-                "invalid_comfyui_url",
-                str(exc),
-                retryable=False,
-            )
-
-    workflow_mode = _optional_string(body, "workflowMode")
-    high_vram_prompt_status = _optional_string(body, "highVramPromptStatus")
-    comfyui_install_dir_prompt_status = _optional_string(
-        body,
-        "comfyuiInstallDirPromptStatus",
-    )
-
-    update_kwargs: dict[str, Any] = {
-        "workflow_mode": workflow_mode,
-        "high_vram_prompt_status": high_vram_prompt_status,
-        "comfyui_install_dir_prompt_status": comfyui_install_dir_prompt_status,
-        "comfyui_gpu_locality": _optional_string(body, "comfyuiGpuLocality"),
-    }
+    # Stale workflowMode / highVramPromptStatus keys from mid-session browsers
+    # are intentionally ignored rather than rejected.
+    update_kwargs: dict[str, Any] = {}
     if "modelWorkLeaseWidth" in body:
         raw_width = body.get("modelWorkLeaseWidth")
         if not isinstance(raw_width, int) or isinstance(raw_width, bool):
@@ -150,30 +119,38 @@ async def patch_app_settings(request: Request):
                 retryable=False,
             )
         update_kwargs["model_work_lease_width"] = raw_width
-    if "comfyuiInstallDir" in body:
-        raw_dir = body.get("comfyuiInstallDir")
-        if raw_dir is not None and not isinstance(raw_dir, str):
+
+    radiance_changed = False
+    if "radianceBaseUrl" in body:
+        raw_url = body.get("radianceBaseUrl")
+        if not isinstance(raw_url, str):
             return error_response(
                 400,
-                "invalid_comfyui_install_dir",
-                "ComfyUI install directory must be a string or null",
+                "invalid_radiance_base_url",
+                "Radiance base URL must be a string",
                 retryable=False,
             )
-        if raw_dir:
-            verification = verify_comfyui_install(raw_dir)
-            allow_unverified = body.get("allowUnverifiedComfyuiInstallDir") is True
-            if not verification["valid"] and not allow_unverified:
-                return error_response(
-                    400,
-                    "invalid_comfyui_install_dir",
-                    "The selected folder is not a recognized ComfyUI install",
-                    retryable=False,
-                    details={
-                        "verification": verification,
-                    },
-                )
-            raw_dir = verification["installPath"] or raw_dir
-        update_kwargs["comfyui_install_dir"] = raw_dir
+        update_kwargs["radiance_base_url"] = raw_url
+        radiance_changed = True
+    if "radianceApiKey" in body:
+        raw_key = body.get("radianceApiKey")
+        if raw_key is not None and not isinstance(raw_key, str):
+            return error_response(
+                400,
+                "invalid_radiance_api_key",
+                "Radiance API key must be a string or null",
+                retryable=False,
+            )
+        update_kwargs["radiance_api_key"] = raw_key
+        radiance_changed = True
+
+    if radiance_changed and _radiance_is_busy():
+        return error_response(
+            409,
+            "radiance_busy",
+            "Radiance has an active or pending job; wait for it to finish before changing the endpoint",
+            retryable=True,
+        )
 
     try:
         updated = update_runtime_settings(**update_kwargs)  # type: ignore[arg-type]
@@ -185,30 +162,90 @@ async def patch_app_settings(request: Request):
             retryable=False,
         )
 
-    # The live coordinator must follow the persisted width, or the setting
-    # would only take effect after a restart.
+    if radiance_changed:
+        from services.radiance.provider import invalidate_radiance_provider
+
+        invalidate_radiance_provider()
+
     get_model_work_coordinator().set_resource_width(
         LOCAL_GPU_RESOURCE,
         updated["model_work_lease_width"],
     )
-
     return build_public_settings_payload()
+
+
+@router.post("/settings/radiance-test")
+async def test_radiance_endpoint(request: Request):
+    body = await request.json()
+    if not isinstance(body, dict):
+        return error_response(
+            400,
+            "invalid_radiance_test_payload",
+            "Radiance test payload must be an object",
+            retryable=False,
+        )
+    raw_url = body.get("baseUrl")
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return error_response(
+            400,
+            "invalid_radiance_test_payload",
+            "Radiance test baseUrl must be a non-empty string",
+            retryable=False,
+        )
+    if "apiKey" in body:
+        raw_key = body.get("apiKey")
+        if raw_key is not None and not isinstance(raw_key, str):
+            return error_response(
+                400,
+                "invalid_radiance_test_payload",
+                "Radiance test apiKey must be a string or null",
+                retryable=False,
+            )
+    else:
+        # Absent means "use the saved endpoint"; explicit null still means
+        # no key, so it must not fall back.
+        raw_key = get_radiance_endpoint()[1]
+    base_url = raw_url.strip().rstrip("/")
+    headers = {"Authorization": f"Bearer {raw_key}"} if raw_key else {}
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            response = await client.get(f"{base_url}/v1/models", headers=headers)
+    except httpx.HTTPError as exc:
+        return {"ok": False, "status": None, "error": str(exc) or type(exc).__name__}
+    if not 200 <= response.status_code < 300:
+        return {
+            "ok": False,
+            "status": response.status_code,
+            "error": f"Radiance returned HTTP {response.status_code}",
+        }
+    try:
+        payload = response.json()
+    except ValueError:
+        return {
+            "ok": False,
+            "status": response.status_code,
+            "error": "Radiance returned a non-JSON model list",
+        }
+    if isinstance(payload, dict):
+        models = payload.get("data", payload.get("models"))
+    else:
+        models = payload if isinstance(payload, list) else None
+    if not isinstance(models, list):
+        return {
+            "ok": False,
+            "status": response.status_code,
+            "error": "Radiance model list is missing a data array",
+        }
+    return {"ok": True, "models": len(models)}
 
 
 @router.get("/model-work")
 async def get_model_work_ledger():
-    """Full ledger snapshot. GPU activity is machine-global, so this is not
-    scoped to a project the way generation delivery is."""
     return get_model_work_coordinator().snapshot().to_payload()
 
 
 @router.post("/model-work/{entry_id}/unsafe-release")
 async def unsafe_release_model_work(entry_id: str):
-    """Operator escape hatch for an occupancy ComfyUI can no longer confirm.
-
-    Deliberately explicit: a wall-clock timeout must never release a lease on
-    its own, because the work it was protecting may still be running.
-    """
     released = get_model_work_coordinator().unsafe_release(entry_id)
     if not released:
         return error_response(
@@ -226,14 +263,9 @@ async def model_work_events(websocket: WebSocket):
     stream = get_model_work_coordinator().open_stream()
 
     async def _push_events() -> None:
-        # The snapshot and the subscription were captured under one coordinator
-        # lock, so no event can fall between them. Every delta carries a
-        # monotonic revision; a client that sees a gap re-snapshots.
         await websocket.send_json({"type": "snapshot", "data": stream.snapshot.to_payload()})
         async for event in stream.events():
             if event is LEDGER_GAP:
-                # This client fell far enough behind that its backlog was
-                # dropped. Re-snapshot rather than send deltas it cannot apply.
                 await websocket.send_json(
                     {"type": "snapshot", "data": stream.resync().to_payload()}
                 )
@@ -241,9 +273,6 @@ async def model_work_events(websocket: WebSocket):
             await websocket.send_json({"type": "event", "data": event.to_payload()})
 
     async def _await_disconnect() -> None:
-        # Starlette hands the disconnect frame over exactly once; receiving past
-        # it raises RuntimeError, which would race the teardown below and leak an
-        # unretrieved task exception on every client disconnect.
         while True:
             message = await websocket.receive()
             if message["type"] == "websocket.disconnect":
@@ -267,206 +296,12 @@ async def model_work_events(websocket: WebSocket):
         stream.close()
 
 
-async def _read_optional_json_object(request: Request) -> dict[str, Any]:
-    raw_body = await request.body()
-    if not raw_body:
-        return {}
-    try:
-        body = await request.json()
-    except ValueError as exc:
-        raise ValueError("Request body must contain valid JSON") from exc
-    if not isinstance(body, dict):
-        raise ValueError("Request body must be an object")
-    return body
-
-
-@router.post("/comfyui/pick-directory")
-async def pick_comfyui_directory(request: Request):
-    try:
-        body = await _read_optional_json_object(request)
-    except ValueError as exc:
-        return error_response(
-            400,
-            "invalid_directory_picker_payload",
-            str(exc),
-            retryable=False,
-        )
-    purpose = body.get("purpose") if isinstance(body, dict) else None
-    title = (
-        "Choose where to install ComfyUI"
-        if purpose == "install"
-        else "Choose your ComfyUI installation"
-    )
-    try:
-        path = await run_in_threadpool(pick_directory, title)
-    except DirectoryPickerBusyError as exc:
-        return error_response(
-            409,
-            "directory_picker_already_open",
-            str(exc),
-            retryable=True,
-        )
-    except RuntimeError as exc:
-        return error_response(
-            501,
-            "native_directory_picker_unavailable",
-            str(exc),
-            retryable=False,
-        )
-
-    return {
-        "cancelled": path is None,
-        "path": path,
-        "verification": (
-            verify_comfyui_install(path)
-            if path is not None and purpose != "install"
-            else None
-        ),
-    }
-
-
-@router.post("/comfyui/verify-install")
-async def verify_comfyui_install_route(request: Request):
-    try:
-        body = await _read_optional_json_object(request)
-    except ValueError as exc:
-        return error_response(
-            400,
-            "invalid_comfyui_verify_payload",
-            str(exc),
-            retryable=False,
-        )
-    path = body.get("path")
-    if not isinstance(path, str) or not path.strip():
-        return error_response(
-            400,
-            "invalid_comfyui_install_dir",
-            "A ComfyUI install directory is required",
-            retryable=False,
-        )
-    return verify_comfyui_install(path)
-
-
-@router.post("/comfyui/install")
-async def install_comfyui(request: Request):
-    try:
-        body = await _read_optional_json_object(request)
-    except ValueError as exc:
-        return error_response(
-            400,
-            "invalid_comfyui_install_payload",
-            str(exc),
-            retryable=False,
-        )
-    parent_path = body.get("parentPath")
-    if not isinstance(parent_path, str) or not parent_path.strip():
-        return error_response(
-            400,
-            "invalid_comfyui_install_parent",
-            "An installation parent directory is required",
-            retryable=False,
-        )
-    try:
-        return comfyui_local_runtime.start_install(parent_path)
-    except (ValueError, RuntimeError) as exc:
-        return error_response(
-            409,
-            "comfyui_install_not_started",
-            str(exc),
-            retryable=False,
-        )
-
-
-@router.get("/comfyui/install")
-async def get_comfyui_install_status():
-    return comfyui_local_runtime.get_install_status()
-
-
-@router.post("/comfyui/environment")
-async def prepare_comfyui_environment():
-    settings = get_runtime_settings()
-    install_dir = settings.get("comfyui_install_dir")
-    if not install_dir:
-        return error_response(
-            409,
-            "comfyui_install_not_configured",
-            "Choose ComfyUI before creating an environment",
-            retryable=False,
-        )
-    try:
-        return comfyui_local_runtime.start_environment_setup(install_dir)
-    except (ValueError, RuntimeError) as exc:
-        return error_response(
-            409,
-            "comfyui_environment_not_started",
-            str(exc),
-            retryable=False,
-        )
-
-
-@router.post("/comfyui/launch")
-async def launch_comfyui(request: Request):
-    try:
-        body = await _read_optional_json_object(request)
-    except ValueError as exc:
-        return error_response(
-            400,
-            "invalid_comfyui_launch_payload",
-            str(exc),
-            retryable=False,
-        )
-    settings = get_runtime_settings()
-    install_dir = settings.get("comfyui_install_dir")
-    if not install_dir:
-        return error_response(
-            409,
-            "comfyui_install_not_configured",
-            "Choose or install ComfyUI before launching it",
-            retryable=False,
-        )
-    python_path = body.get("pythonPath")
-    if python_path is not None and not isinstance(python_path, str):
-        return error_response(
-            400,
-            "invalid_comfyui_python_path",
-            "pythonPath must be a string",
-            retryable=False,
-        )
-    try:
-        return await run_in_threadpool(
-            comfyui_local_runtime.launch,
-            install_dir,
-            get_comfyui_url(),
-            python_path=python_path,
-            use_system_python=body.get("useSystemPython") is True,
-        )
-    except ComfyuiPythonEnvironmentRequired as exc:
-        return {
-            "started": False,
-            "alreadyRunning": False,
-            "requiresPythonChoice": True,
-            "message": str(exc),
-        }
-    except (ValueError, OSError) as exc:
-        return error_response(
-            409,
-            "comfyui_launch_failed",
-            str(exc),
-            retryable=False,
-        )
-
-
 @router.get("/menu-layouts/{menu_id}")
 async def get_persisted_menu_layout(menu_id: str):
     try:
         return await run_in_threadpool(get_menu_layout, menu_id)
     except ValueError as exc:
-        return error_response(
-            400,
-            "invalid_menu_layout_id",
-            str(exc),
-            retryable=False,
-        )
+        return error_response(400, "invalid_menu_layout_id", str(exc), retryable=False)
     except OSError as exc:
         return error_response(
             500,
@@ -523,12 +358,7 @@ async def delete_persisted_menu_layout(menu_id: str):
     try:
         return await run_in_threadpool(delete_menu_layout, menu_id)
     except ValueError as exc:
-        return error_response(
-            400,
-            "invalid_menu_layout_id",
-            str(exc),
-            retryable=False,
-        )
+        return error_response(400, "invalid_menu_layout_id", str(exc), retryable=False)
     except OSError as exc:
         return error_response(
             500,

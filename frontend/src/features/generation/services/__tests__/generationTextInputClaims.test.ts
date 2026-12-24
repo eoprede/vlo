@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createExtensionGenerationApi } from "../../../extensions/generation/ExtensionGenerationBridge";
+import { createExtensionGenerationApi } from "../../../extensions/generation/ExtensionGenerationApi";
 import type { ExtensionApiScope, ExtensionResource } from "../../../extensions";
 import { generationTextInputClaims } from "../GenerationTextInputClaims";
 import {

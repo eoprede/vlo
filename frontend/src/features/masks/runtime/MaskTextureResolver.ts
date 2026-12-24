@@ -1,8 +1,8 @@
 import {
-  BlurFilter,
   Matrix,
   Sprite,
   type Filter,
+  type RenderTexture,
   type Renderer,
   type Texture,
 } from "pixi.js";
@@ -20,17 +20,79 @@ import {
   createMaskBooleanBlendFilter,
   type MaskBooleanBlendFilter,
 } from "../../transformations/catalogue/mask/maskBooleanBlendFilter";
-import { createMaskBinaryThresholdFilter } from "../../transformations/catalogue/mask/maskBinaryThresholdFilter";
-import { createMaskCleanupFilter } from "../../transformations/catalogue/mask/maskCleanupFilter";
-import { createMaskCoverageBoostFilter } from "../../transformations/catalogue/mask/maskCoverageBoostFilter";
 import { createMaskCoverageInvertFilter } from "../../transformations/catalogue/mask/maskCoverageInvertFilter";
 import { createMaskRedToAlphaFilter } from "../../transformations/catalogue/mask/maskRedToAlphaFilter";
+import {
+  composeMaskEdgeShapeOverLeaf,
+  hasMaskEdgeOps,
+  invertMaskEdgeShape,
+  planMaskEdgeStages,
+  resolveMaskEdgeShape,
+  type MaskEdgeOps,
+} from "../utils/maskEdgeProfile";
+import {
+  multiplyAffine,
+  resolveAssetFieldGeometry,
+  type AssetFieldGeometry,
+} from "../utils/maskAssetGeometry";
+import { resolveDistanceFieldBand } from "../model/maskAssetEncoding";
+import {
+  canShapeMaskUnionFromField,
+  combineMaskFieldQuality,
+  type MaskFieldQuality,
+} from "../utils/maskFieldComposition";
+import type { MaskAssetDecodeOutput } from "./MaskAssetDecodeFilter";
 import { getSam2MaskGrowAmount } from "./AssetMaskSourceFactory";
+import { MaskDistanceFieldRenderer } from "./distanceField/MaskDistanceFieldRenderer";
 import type { AssetMaskNode, VectorMaskNode } from "./MaskSceneNodes";
 import { MaskRenderTexturePool } from "./MaskRenderTexturePool";
 import { MaskSceneNodeRegistry } from "./MaskSceneNodeRegistry";
 
-const MASK_EDGE_BLUR_SCALE = 0.5;
+/** Edge ops are authored in content pixels; mask textures are content-sized. */
+function texelsPerContentPixel(
+  texture: Texture,
+  contentSize: { width: number; height: number },
+): number {
+  return contentSize.width > 0
+    ? texture.source.pixelWidth / contentSize.width
+    : 1;
+}
+
+/** Renders mask nodes centred in a content-sized target. */
+function contentTransform(contentSize: { width: number; height: number }): Matrix {
+  return new Matrix().translate(contentSize.width / 2, contentSize.height / 2);
+}
+
+/** How a node's frame sprite sits in content space; see maskAssetGeometry. */
+function resolveNodeFieldGeometry(
+  node: AssetMaskNode,
+  contentSize: { width: number; height: number },
+): AssetFieldGeometry {
+  const { sprite } = node.player;
+  sprite.updateLocalTransform();
+  node.root.updateLocalTransform();
+  const spriteToContent = multiplyAffine(
+    contentTransform(contentSize),
+    multiplyAffine(node.root.localTransform, sprite.localTransform),
+  );
+  return resolveAssetFieldGeometry(spriteToContent, sprite.visualBounds, contentSize);
+}
+
+export function toMaskEdgeOps(
+  compositeState: ResolvedMaskCompositeState,
+): MaskEdgeOps {
+  return {
+    growPx: compositeState.growAmount,
+    growInvert: compositeState.growInvert,
+    feather: compositeState.feather
+      ? {
+          amountPx: compositeState.feather.amount,
+          mode: compositeState.feather.mode,
+          invert: compositeState.feather.invert,
+        }
+      : null,
+  };
+}
 
 export interface ResolvedMaskCompositeState {
   compositeInvert: boolean;
@@ -58,10 +120,16 @@ export type ProbeMaskCoverageOptions = Pick<
   "expressionAnalysis" | "maskClipByLocalId"
 >;
 
+interface ResolvedMaskTexture {
+  texture: Texture;
+  field: MaskFieldQuality | null;
+}
+
 /**
  * Sprite-independent GPU pipeline that turns a mask boolean expression into a
- * coverage texture: render each referenced leaf mask, evaluate the boolean
- * expression, then apply shared composite edge ops (grow / feather / invert).
+ * coverage texture: normalize leaves to distance bands, evaluate booleans in
+ * field space, then re-distance for the composite edge ops. Single leaves
+ * retain their direct coverage and stored-band fast paths.
  *
  * Extracted from `MaskBooleanTextureRenderer` so the same pipeline can serve
  * both the alpha-mask presentation path (today, via that renderer) and
@@ -85,12 +153,9 @@ export class MaskTextureResolver {
   private readonly maskBooleanBlendFilters: Partial<
     Record<"union" | "intersect" | "subtract", MaskBooleanBlendFilter>
   > = {};
-  private maskBinaryThresholdFilter: Filter | null = null;
-  private maskCleanupFilter: Filter | null = null;
-  private maskCoverageBoostFilter: Filter | null = null;
   private maskCoverageInvertFilter: Filter | null = null;
   private maskRedToAlphaFilter: Filter | null = null;
-  private blurFilter: BlurFilter | null = null;
+  private readonly distanceFieldRenderer: MaskDistanceFieldRenderer;
 
   constructor(
     renderer: Renderer,
@@ -100,6 +165,7 @@ export class MaskTextureResolver {
     this.renderer = renderer;
     this.nodeRegistry = nodeRegistry;
     this.hasUsableTexture = hasUsableTexture;
+    this.distanceFieldRenderer = new MaskDistanceFieldRenderer(renderer);
   }
 
   public getMaskBooleanBlendFilters(): Partial<
@@ -128,10 +194,17 @@ export class MaskTextureResolver {
       return null;
     }
 
-    this.pool.ensureMaskRenderTexture(options.contentSize);
     this.pool.ensurePerMaskRenderTexture(options.contentSize);
     this.pool.ensureEffectMaskRenderTexture(options.contentSize);
     this.pool.ensurePresentationMaskRenderTexture(options.contentSize);
+
+    // A lone distance-band mask with edge ops is shaped straight from its
+    // band, its own grow and inversion folded in; no leaf coverage needed.
+    const singleLeafEdge = this.renderSingleLeafEdgeFromField(options);
+    if (singleLeafEdge) {
+      return singleLeafEdge;
+    }
+
     const leafVariants = collectMaskBooleanLeafVariants(options.expression);
     this.pool.reconcileLeafMaskRenderTextures(
       leafVariants.map((variant) =>
@@ -144,24 +217,42 @@ export class MaskTextureResolver {
       options.contentSize,
     );
 
-    this.renderLeafMaskTextures(
-      leafVariants,
-      options.maskClipByLocalId,
-      options.contentSize,
-    );
+    const fieldQualities =
+      options.expression.kind === "operation"
+        ? this.renderLeafMaskFields(
+            leafVariants,
+            options.maskClipByLocalId,
+            options.contentSize,
+          )
+        : undefined;
+    if (!fieldQualities) {
+      this.renderLeafMaskTextures(
+        leafVariants,
+        options.maskClipByLocalId,
+        options.contentSize,
+      );
+    }
     const evaluatedTexture = this.evaluateMaskBooleanExpression(
       options.expression,
       { current: 0 },
       options.compositeState.compositeInvert,
       options.maskClipByLocalId,
+      fieldQualities,
     );
     if (!evaluatedTexture) {
       return null;
     }
 
+    const singleMask = options.expression.kind === "mask_ref"
+      ? options.maskClipByLocalId.get(options.expression.maskId)
+      : undefined;
+
     return this.renderCompositeMaskEdgeTexture(
-      evaluatedTexture,
+      evaluatedTexture.texture,
       options.compositeState,
+      options.contentSize,
+      evaluatedTexture.field,
+      singleMask ? this.coverageSeedKind(singleMask) : "antialiased",
     );
   }
 
@@ -206,12 +297,9 @@ export class MaskTextureResolver {
     Object.values(this.maskBooleanBlendFilters).forEach((filter) => {
       filter?.destroy();
     });
-    this.maskBinaryThresholdFilter?.destroy();
-    this.maskCleanupFilter?.destroy();
-    this.maskCoverageBoostFilter?.destroy();
     this.maskCoverageInvertFilter?.destroy();
     this.maskRedToAlphaFilter?.destroy();
-    this.blurFilter?.destroy();
+    this.distanceFieldRenderer.dispose();
     this.pool.dispose();
   }
 
@@ -220,10 +308,7 @@ export class MaskTextureResolver {
     maskClipByLocalId: Map<string, MaskTimelineClip>,
     contentSize: { width: number; height: number },
   ): void {
-    const transform = new Matrix().translate(
-      contentSize.width / 2,
-      contentSize.height / 2,
-    );
+    const transform = contentTransform(contentSize);
 
     leafVariants.forEach((variant) => {
       const leafTexture = this.pool.getLeafMaskRenderTexture(
@@ -243,6 +328,38 @@ export class MaskTextureResolver {
       // (per-mask grow is applied before inversion, so it survives intact).
       const renderInverted = maskClip.maskInverted !== variant.inverted;
       const growAmount = getSam2MaskGrowAmount(maskClip);
+      const perMaskRenderTexture = this.pool.getPerMaskRenderTexture();
+
+      if (growAmount !== 0) {
+        if (!perMaskRenderTexture) {
+          return;
+        }
+        const growShape = resolveMaskEdgeShape(
+          { growPx: growAmount, growInvert: false, feather: null },
+          texelsPerContentPixel(leafTexture, contentSize),
+        );
+        const shape = renderInverted ? invertMaskEdgeShape(growShape) : growShape;
+        const field = this.renderLeafDistanceField(maskClip, contentSize);
+        if (field) {
+          this.distanceFieldRenderer.renderFromField(
+            field.texture,
+            perMaskRenderTexture,
+            shape,
+            field.band,
+          );
+        } else {
+          this.renderMaskSubsetToTexture(
+            new Set<string>([maskClip.id]),
+            leafTexture,
+            transform,
+          );
+          this.distanceFieldRenderer.render(leafTexture, perMaskRenderTexture, shape);
+        }
+        this.renderTextureToTarget(perMaskRenderTexture, leafTexture, {
+          clear: true,
+        });
+        return;
+      }
 
       if (!renderInverted) {
         this.renderMaskSubsetToTexture(
@@ -250,48 +367,74 @@ export class MaskTextureResolver {
           leafTexture,
           transform,
         );
-        if (growAmount <= 0) {
-          return;
-        }
-
-        const grownTexture = this.renderGrowPass(leafTexture, growAmount, false);
-        if (grownTexture !== leafTexture) {
-          this.renderTextureToTarget(grownTexture, leafTexture, {
-            clear: true,
-          });
-        }
         return;
       }
 
-      const perMaskRenderTexture = this.pool.getPerMaskRenderTexture();
       if (!perMaskRenderTexture) {
         return;
       }
-
-      if (growAmount <= 0) {
-        this.renderMaskSubsetToTexture(
-          new Set<string>([maskClip.id]),
-          perMaskRenderTexture,
-          transform,
-        );
-        this.renderTextureToTarget(perMaskRenderTexture, leafTexture, {
-          clear: true,
-          filters: [this.getMaskCoverageInvertFilter()],
-        });
-        return;
-      }
-
       this.renderMaskSubsetToTexture(
         new Set<string>([maskClip.id]),
-        leafTexture,
+        perMaskRenderTexture,
         transform,
       );
-      const grownTexture = this.renderGrowPass(leafTexture, growAmount, false);
-      this.renderTextureToTarget(grownTexture, leafTexture, {
+      this.renderTextureToTarget(perMaskRenderTexture, leafTexture, {
         clear: true,
         filters: [this.getMaskCoverageInvertFilter()],
       });
     });
+  }
+
+  /** Keep each leaf's sub-pixel edge through grow, inversion and booleans. */
+  private renderLeafMaskFields(
+    variants: readonly MaskBooleanLeafVariant[],
+    maskClipByLocalId: Map<string, MaskTimelineClip>,
+    contentSize: { width: number; height: number },
+  ): Map<string, MaskFieldQuality> {
+    const qualities = new Map<string, MaskFieldQuality>();
+    const scratch = this.pool.getPerMaskRenderTexture();
+    if (!scratch) return qualities;
+
+    for (const variant of variants) {
+      const key = getMaskBooleanLeafKey(variant.maskId, variant.inverted);
+      const target = this.pool.getLeafMaskRenderTexture(key);
+      const maskClip = maskClipByLocalId.get(variant.maskId);
+      if (!target || !maskClip || !this.isMaskClipRenderable(maskClip)) continue;
+
+      const inverted = maskClip.maskInverted !== variant.inverted;
+      const growTexels =
+        getSam2MaskGrowAmount(maskClip) * texelsPerContentPixel(target, contentSize);
+      const field = this.renderLeafDistanceField(maskClip, contentSize);
+      if (field && growTexels === 0 && field.band > 0) {
+        // No offset or geometric distortion: keep the stored band verbatim.
+        this.renderTextureToTarget(field.texture, target, {
+          filters: inverted ? [this.getMaskCoverageInvertFilter()] : null,
+        });
+        qualities.set(key, { band: field.band, exactOutside: true });
+        continue;
+      }
+
+      if (!field) {
+        this.renderMaskSubsetToTexture(
+          new Set([maskClip.id]),
+          scratch,
+          contentTransform(contentSize),
+        );
+      }
+      this.distanceFieldRenderer.renderField(field?.texture ?? scratch, target, {
+        sourceKind: field ? "field" : this.coverageSeedKind(maskClip),
+        growTexels,
+        inverted,
+      });
+      qualities.set(key, {
+        band: resolveDistanceFieldBand(1),
+        // Offsetting only preserves distances outside a grow / inside a
+        // shrink. Inversion exchanges those sides; the final composite
+        // re-distances whenever the shaping ramp needs the other side.
+        exactOutside: inverted ? growTexels <= 0 : growTexels >= 0,
+      });
+    }
+    return qualities;
   }
 
   private evaluateMaskBooleanExpression(
@@ -299,13 +442,20 @@ export class MaskTextureResolver {
     operationTextureIndex: { current: number },
     compositeInvert: boolean,
     maskClipByLocalId: Map<string, MaskTimelineClip>,
-  ): Texture | null {
+    fieldQualities?: ReadonlyMap<string, MaskFieldQuality>,
+  ): ResolvedMaskTexture | null {
     if (expression.kind === "mask_ref") {
-      return this.resolveRenderableLeafMaskTexture(
+      const texture = this.resolveRenderableLeafMaskTexture(
         expression.maskId,
         !!expression.inverted,
         maskClipByLocalId,
       );
+      const field = fieldQualities?.get(
+        getMaskBooleanLeafKey(expression.maskId, !!expression.inverted),
+      );
+      return texture && (!fieldQualities || field)
+        ? { texture, field: field ?? null }
+        : null;
     }
 
     const leftTexture = this.evaluateMaskBooleanExpression(
@@ -313,12 +463,14 @@ export class MaskTextureResolver {
       operationTextureIndex,
       compositeInvert,
       maskClipByLocalId,
+      fieldQualities,
     );
     const rightTexture = this.evaluateMaskBooleanExpression(
       expression.right,
       operationTextureIndex,
       compositeInvert,
       maskClipByLocalId,
+      fieldQualities,
     );
     const targetTexture =
       this.pool.getExpressionRenderTextures()[operationTextureIndex.current] ??
@@ -330,13 +482,24 @@ export class MaskTextureResolver {
     }
 
     this.renderMaskBooleanOperationToTarget(
-      leftTexture,
-      rightTexture,
+      leftTexture.texture,
+      rightTexture.texture,
       targetTexture,
       expression.operator,
       compositeInvert,
     );
-    return targetTexture;
+    return {
+      texture: targetTexture,
+      field:
+        leftTexture.field && rightTexture.field
+          ? combineMaskFieldQuality(
+              expression.operator,
+              compositeInvert,
+              leftTexture.field,
+              rightTexture.field,
+            )
+          : null,
+    };
   }
 
   private renderMaskBooleanOperationToTarget(
@@ -380,202 +543,148 @@ export class MaskTextureResolver {
     );
   }
 
+  /**
+   * Shape a single-mask expression straight from that mask's distance band.
+   * Returns null when the expression is not one distance-band mask with
+   * edge ops, leaving it to the coverage pipeline.
+   */
+  private renderSingleLeafEdgeFromField(
+    options: ResolveMaskCoverageOptions,
+  ): Texture | null {
+    const { expression, contentSize } = options;
+    if (expression.kind !== "mask_ref") {
+      return null;
+    }
+    const edgeOps = toMaskEdgeOps(options.compositeState);
+    if (!hasMaskEdgeOps(edgeOps)) {
+      return null;
+    }
+    const maskClip = options.maskClipByLocalId.get(expression.maskId);
+    if (!maskClip || !this.isMaskClipRenderable(maskClip)) {
+      return null;
+    }
+    const node = this.nodeRegistry.getAssetNode(maskClip.id);
+    const target = this.pool.getEffectMaskRenderTexture();
+    if (!node || node.decodeFilter.encoding !== "tsdf8_k8" || !target) {
+      return null;
+    }
+
+    // Folding the mask's own grow into the edge ops must be exact; anything
+    // else (a shrink then a grow, a feather across a grown edge) needs the
+    // intermediate mask, which the coverage pipeline draws and re-distances.
+    const texels = texelsPerContentPixel(target, contentSize);
+    const stages = planMaskEdgeStages(edgeOps, texels);
+    const shape =
+      stages.length === 1
+        ? composeMaskEdgeShapeOverLeaf(stages[0], {
+            growTexels: getSam2MaskGrowAmount(maskClip) * texels,
+            inverted: maskClip.maskInverted !== !!expression.inverted,
+          })
+        : null;
+    if (!shape) {
+      return null;
+    }
+    const field = this.renderLeafDistanceField(maskClip, contentSize);
+    if (!field) {
+      return null;
+    }
+    this.distanceFieldRenderer.renderFromField(
+      field.texture,
+      target,
+      shape,
+      field.band,
+    );
+    return target;
+  }
+
+  /**
+   * Render a distance-band mask's band into the pool's field texture, in
+   * content texels. Null for masks without one.
+   */
+  private renderLeafDistanceField(
+    maskClip: MaskTimelineClip,
+    contentSize: { width: number; height: number },
+  ): { texture: Texture; band: number } | null {
+    const node = this.nodeRegistry.getAssetNode(maskClip.id);
+    if (!node || node.decodeFilter.encoding !== "tsdf8_k8") {
+      return null;
+    }
+    this.pool.ensureFieldRenderTexture(contentSize);
+    const fieldTexture = this.pool.getFieldRenderTexture();
+    if (!fieldTexture) {
+      return null;
+    }
+    this.renderMaskSubsetToTexture(
+      new Set<string>([maskClip.id]),
+      fieldTexture,
+      contentTransform(contentSize),
+      "distance_field",
+    );
+    // Off a similarity, or where the sprite leaves content uncovered, the
+    // band's values are not content distances: shaping must re-distance
+    // from its zero crossing, which a band of zero forces.
+    const { distanceScale } = resolveNodeFieldGeometry(node, contentSize);
+    return {
+      texture: fieldTexture,
+      band:
+        distanceScale === null
+          ? 0
+          : resolveDistanceFieldBand(
+              distanceScale * texelsPerContentPixel(fieldTexture, contentSize),
+            ),
+    };
+  }
+
   private renderCompositeMaskEdgeTexture(
     sourceTexture: Texture,
     compositeState: ResolvedMaskCompositeState,
+    contentSize: { width: number; height: number },
+    field: MaskFieldQuality | null = null,
+    sourceKind: "coverage" | "antialiased" = "antialiased",
   ): Texture {
-    const effectMaskRenderTexture = this.pool.getEffectMaskRenderTexture();
-    const perMaskRenderTexture = this.pool.getPerMaskRenderTexture();
-    const maskRenderTexture = this.pool.getMaskRenderTexture();
-    if (!effectMaskRenderTexture || !perMaskRenderTexture || !maskRenderTexture) {
+    const edgeOps = toMaskEdgeOps(compositeState);
+    if (!field && !hasMaskEdgeOps(edgeOps)) {
       return sourceTexture;
     }
 
-    const feather = compositeState.feather;
-    const hasEdgeOps =
-      compositeState.growAmount > 0 || (feather?.amount ?? 0) > 0;
-    if (!hasEdgeOps) {
+    const target: RenderTexture | null = this.pool.getEffectMaskRenderTexture();
+    const scratch = this.pool.getPerMaskRenderTexture();
+    if (!target || !scratch || target === sourceTexture) {
       return sourceTexture;
     }
 
-    this.renderThresholdPass(sourceTexture, effectMaskRenderTexture);
-
-    let currentTexture: Texture = effectMaskRenderTexture;
-    if (compositeState.growAmount > 0) {
-      currentTexture = this.renderGrowPass(
-        currentTexture,
-        compositeState.growAmount,
-        compositeState.growInvert,
-      );
-    }
-
-    if (!feather || feather.amount <= 0) {
-      return currentTexture;
-    }
-
-    return this.renderFeatherPass(currentTexture, feather);
-  }
-
-  private renderBlurPass(
-    sourceTexture: Texture,
-    target: Texture,
-    amount: number,
-    options: {
-      boost?: boolean;
-    } = {},
-  ): void {
-    const filters: Filter[] = [
-      this.getMaskCleanupFilter(),
-      this.getGaussianBlurFilter(amount),
-    ];
-    if (options.boost) {
-      filters.push(this.getMaskCoverageBoostFilter());
-    }
-    this.renderTextureToTarget(sourceTexture, target, {
-      clear: true,
-      filters,
-    });
-  }
-
-  private renderThresholdPass(sourceTexture: Texture, target: Texture): void {
-    this.renderTextureToTarget(sourceTexture, target, {
-      clear: true,
-      filters: [this.getMaskBinaryThresholdFilter()],
-    });
-  }
-
-  private renderCoverageInvertPass(
-    sourceTexture: Texture,
-    target: Texture,
-  ): void {
-    this.renderTextureToTarget(sourceTexture, target, {
-      clear: true,
-      filters: [this.getMaskCoverageInvertFilter()],
-    });
-  }
-
-  private renderGrowPass(
-    sourceTexture: Texture,
-    amount: number,
-    invert: boolean,
-  ): Texture {
-    if (amount <= 0) {
-      return sourceTexture;
-    }
-
-    const effectMaskRenderTexture = this.pool.getEffectMaskRenderTexture();
-    const perMaskRenderTexture = this.pool.getPerMaskRenderTexture();
-    if (!effectMaskRenderTexture || !perMaskRenderTexture) {
-      return sourceTexture;
-    }
-
-    if (!invert) {
-      this.renderBlurPass(sourceTexture, perMaskRenderTexture, amount, {
-        boost: true,
-      });
-      this.renderThresholdPass(perMaskRenderTexture, effectMaskRenderTexture);
-      return effectMaskRenderTexture;
-    }
-
-    this.renderCoverageInvertPass(sourceTexture, perMaskRenderTexture);
-    this.renderBlurPass(perMaskRenderTexture, effectMaskRenderTexture, amount, {
-      boost: true,
-    });
-    this.renderThresholdPass(effectMaskRenderTexture, perMaskRenderTexture);
-    this.renderCoverageInvertPass(perMaskRenderTexture, effectMaskRenderTexture);
-    return effectMaskRenderTexture;
-  }
-
-  private renderFeatherPass(
-    sourceTexture: Texture,
-    feather: NonNullable<ResolvedMaskCompositeState["feather"]>,
-  ): Texture {
-    const effectMaskRenderTexture = this.pool.getEffectMaskRenderTexture();
-    const perMaskRenderTexture = this.pool.getPerMaskRenderTexture();
-    const maskRenderTexture = this.pool.getMaskRenderTexture();
-    if (!effectMaskRenderTexture || !perMaskRenderTexture || !maskRenderTexture) {
-      return sourceTexture;
-    }
-
-    if (!feather.invert) {
-      return this.renderFeatherPassInCurrentSpace(sourceTexture, feather);
-    }
-
-    const invertedInputTarget = this.pool.getAlternateEffectTarget(sourceTexture);
-    if (!invertedInputTarget) {
-      return sourceTexture;
-    }
-
-    this.renderCoverageInvertPass(sourceTexture, invertedInputTarget);
-    const invertedResult = this.renderFeatherPassInCurrentSpace(
-      invertedInputTarget,
-      {
-        amount: feather.amount,
-        mode: feather.mode,
-      },
+    const stages = planMaskEdgeStages(
+      edgeOps,
+      texelsPerContentPixel(sourceTexture, contentSize),
     );
-    const finalTarget = this.pool.getAlternateEffectTarget(invertedResult);
-    if (!finalTarget) {
-      return sourceTexture;
+    const firstTarget = stages.length === 1 ? target : scratch;
+    if (field) {
+      this.distanceFieldRenderer.renderFromField(
+        sourceTexture,
+        firstTarget,
+        stages[0],
+        canShapeMaskUnionFromField(stages[0], field) ? field.band : 0,
+      );
+    } else {
+      this.distanceFieldRenderer.render(sourceTexture, firstTarget, stages[0], sourceKind);
     }
-    this.renderCoverageInvertPass(invertedResult, finalTarget);
-    return finalTarget;
+    if (stages.length === 1) {
+      return target;
+    }
+    // Grow, then re-distance the grown mask for the feather.
+    this.distanceFieldRenderer.render(scratch, target, stages[1], "antialiased");
+    return target;
   }
 
-  private renderFeatherPassInCurrentSpace(
-    sourceTexture: Texture,
-    feather: {
-      amount: number;
-      mode: "hard_outer" | "soft_inner" | "two_way";
-    },
-  ): Texture {
-    const outputTarget = this.pool.getAlternateEffectTarget(sourceTexture);
-    const effectMaskRenderTexture = this.pool.getEffectMaskRenderTexture();
-    const perMaskRenderTexture = this.pool.getPerMaskRenderTexture();
-    if (!outputTarget || !effectMaskRenderTexture || !perMaskRenderTexture) {
-      return sourceTexture;
+  /** Stored bands and brush/vector rasters have already placed their AA edge. */
+  private coverageSeedKind(maskClip: MaskTimelineClip): "coverage" | "antialiased" {
+    if (maskClip.maskType === "generation") return "coverage";
+    if (maskClip.maskType === "sam2") {
+      return this.nodeRegistry.getAssetNode(maskClip.id)?.decodeFilter.encoding === "tsdf8_k8"
+        ? "antialiased"
+        : "coverage";
     }
-
-    if (feather.mode === "two_way") {
-      this.renderBlurPass(sourceTexture, perMaskRenderTexture, feather.amount, {
-        boost: true,
-      });
-      this.renderTextureToTarget(perMaskRenderTexture, outputTarget, {
-        clear: true,
-      });
-      this.renderTextureToTarget(sourceTexture, outputTarget, {
-        clear: false,
-      });
-      const finalBlurTarget = this.pool.getAlternateEffectTarget(outputTarget);
-      if (!finalBlurTarget) {
-        return outputTarget;
-      }
-      this.renderBlurPass(outputTarget, finalBlurTarget, feather.amount);
-      return finalBlurTarget;
-    }
-
-    this.renderBlurPass(sourceTexture, perMaskRenderTexture, feather.amount, {
-      boost: feather.mode === "hard_outer",
-    });
-
-    if (feather.mode === "soft_inner") {
-      this.renderTextureToTarget(sourceTexture, outputTarget, {
-        clear: true,
-      });
-      this.renderTextureToTarget(perMaskRenderTexture, outputTarget, {
-        clear: false,
-        blendMode: "multiply",
-      });
-      return outputTarget;
-    }
-
-    this.renderTextureToTarget(perMaskRenderTexture, outputTarget, {
-      clear: true,
-    });
-    this.renderTextureToTarget(sourceTexture, outputTarget, {
-      clear: false,
-    });
-    return outputTarget;
+    return "antialiased";
   }
 
   private renderTextureToTarget(
@@ -583,14 +692,12 @@ export class MaskTextureResolver {
     target: Texture,
     options: {
       clear?: boolean;
-      blendMode?: Sprite["blendMode"];
       filters?: Filter[] | null;
     } = {},
   ): void {
     const perMaskSprite = this.ensurePerMaskSprite();
     perMaskSprite.texture = sourceTexture;
     perMaskSprite.filters = options.filters ?? null;
-    perMaskSprite.blendMode = options.blendMode ?? "normal";
     perMaskSprite.visible = true;
 
     this.renderer.render({
@@ -600,7 +707,6 @@ export class MaskTextureResolver {
     });
 
     perMaskSprite.filters = null;
-    perMaskSprite.blendMode = "normal";
   }
 
   private ensurePerMaskSprite(): Sprite {
@@ -636,27 +742,6 @@ export class MaskTextureResolver {
     return filter;
   }
 
-  private getMaskBinaryThresholdFilter(): Filter {
-    if (!this.maskBinaryThresholdFilter) {
-      this.maskBinaryThresholdFilter = createMaskBinaryThresholdFilter();
-    }
-    return this.maskBinaryThresholdFilter;
-  }
-
-  private getMaskCleanupFilter(): Filter {
-    if (!this.maskCleanupFilter) {
-      this.maskCleanupFilter = createMaskCleanupFilter();
-    }
-    return this.maskCleanupFilter;
-  }
-
-  private getMaskCoverageBoostFilter(): Filter {
-    if (!this.maskCoverageBoostFilter) {
-      this.maskCoverageBoostFilter = createMaskCoverageBoostFilter();
-    }
-    return this.maskCoverageBoostFilter;
-  }
-
   private getMaskCoverageInvertFilter(): Filter {
     if (!this.maskCoverageInvertFilter) {
       this.maskCoverageInvertFilter = createMaskCoverageInvertFilter();
@@ -671,20 +756,11 @@ export class MaskTextureResolver {
     return this.maskRedToAlphaFilter;
   }
 
-  private getGaussianBlurFilter(amount: number): BlurFilter {
-    if (!this.blurFilter) {
-      this.blurFilter = new BlurFilter();
-    }
-    const strength = amount * MASK_EDGE_BLUR_SCALE;
-    this.blurFilter.strength = strength;
-    this.blurFilter.quality = Math.max(4, Math.ceil(strength / 5));
-    return this.blurFilter;
-  }
-
   private renderMaskSubsetToTexture(
     maskIds: Set<string>,
     target: Texture,
     transform: Matrix,
+    assetOutput: MaskAssetDecodeOutput = "coverage",
   ): void {
     const previousMaskContainerVisibility =
       this.nodeRegistry.getMaskContainer().visible;
@@ -705,6 +781,7 @@ export class MaskTextureResolver {
       node.root.visible = maskIds.has(maskId);
     });
 
+    const contentSize = { width: target.width, height: target.height };
     this.nodeRegistry.assetMaskNodes.forEach((node, maskId) => {
       previousAssetVisibility.push({
         node,
@@ -714,6 +791,13 @@ export class MaskTextureResolver {
         maskIds.has(maskId) &&
         node.player.sprite.visible &&
         this.hasUsableTexture(node.player.sprite);
+      if (node.root.visible) {
+        node.decodeFilter.setOutput(assetOutput);
+        node.decodeFilter.setDistanceScale(
+          resolveNodeFieldGeometry(node, contentSize).coverageScale *
+            texelsPerContentPixel(target, contentSize),
+        );
+      }
     });
 
     this.nodeRegistry.getMaskContainer().visible = true;
@@ -731,6 +815,7 @@ export class MaskTextureResolver {
       });
       previousAssetVisibility.forEach((entry) => {
         entry.node.root.visible = entry.visible;
+        entry.node.decodeFilter.setOutput("coverage");
       });
     }
   }

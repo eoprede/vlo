@@ -149,10 +149,7 @@ export interface HostMenuSubjectMap {
      * Application-scoped runtime state, detached. Persisted install-wide in
      * `app_settings.json`, so this subject is deliberately project-free.
      */
-    readonly app: {
-      readonly workflowMode: string;
-      readonly comfyuiConfigured: boolean;
-    };
+    readonly app: Record<string, never>;
   };
   readonly "projects.item.context": {
     readonly slot: "projects.item.context";
@@ -383,17 +380,12 @@ function validateProjectSettingsSubject(subject: unknown): boolean {
   );
 }
 
-/** Subject: `{ slot, app: install-wide runtime snapshot }`. */
+/** Subject: `{ slot, app: {} }` — the app scope carries no fields. */
 function validateAppSettingsSubject(subject: unknown): boolean {
   if (!isRecord(subject) || subject.slot !== "app.settings") {
     return false;
   }
-  const app = subject.app;
-  return (
-    isRecord(app) &&
-    typeof app.workflowMode === "string" &&
-    typeof app.comfyuiConfigured === "boolean"
-  );
+  return isRecord(subject.app) && Object.keys(subject.app).length === 0;
 }
 
 /** Subject: `{ slot, project: detached recent-project descriptor }`. */
@@ -536,10 +528,7 @@ const HOST_MENU_SUBJECT_SCHEMAS = {
   },
   "app.settings": {
     slot: "'app.settings'",
-    app: {
-      workflowMode: "'default' | 'high_vram'",
-      comfyuiConfigured: "boolean",
-    },
+    app: {},
   },
   "projects.item.context": {
     slot: "'projects.item.context'",

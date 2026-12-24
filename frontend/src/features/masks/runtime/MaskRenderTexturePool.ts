@@ -1,16 +1,13 @@
-import { RenderTexture, type Texture } from "pixi.js";
+import { RenderTexture } from "pixi.js";
 
 export class MaskRenderTexturePool {
-  private maskRenderTexture: RenderTexture | null = null;
   private perMaskRenderTexture: RenderTexture | null = null;
   private effectMaskRenderTexture: RenderTexture | null = null;
   private presentationMaskRenderTexture: RenderTexture | null = null;
+  /** A leaf's distance band, for distance-field edge ops (lazily created). */
+  private fieldRenderTexture: RenderTexture | null = null;
   private readonly leafMaskRenderTextures = new Map<string, RenderTexture>();
   private expressionRenderTextures: RenderTexture[] = [];
-
-  public getMaskRenderTexture(): RenderTexture | null {
-    return this.maskRenderTexture;
-  }
 
   public getPerMaskRenderTexture(): RenderTexture | null {
     return this.perMaskRenderTexture;
@@ -24,6 +21,20 @@ export class MaskRenderTexturePool {
     return this.presentationMaskRenderTexture;
   }
 
+  public getFieldRenderTexture(): RenderTexture | null {
+    return this.fieldRenderTexture;
+  }
+
+  public ensureFieldRenderTexture(contentSize: {
+    width: number;
+    height: number;
+  }): void {
+    this.fieldRenderTexture = this.resizeTexture(
+      this.fieldRenderTexture,
+      contentSize,
+    );
+  }
+
   public getLeafMaskRenderTexture(maskId: string): RenderTexture | null {
     return this.leafMaskRenderTextures.get(maskId) ?? null;
   }
@@ -34,10 +45,6 @@ export class MaskRenderTexturePool {
 
   public getExpressionRenderTextures(): readonly RenderTexture[] {
     return this.expressionRenderTextures;
-  }
-
-  public ensureMaskRenderTexture(contentSize: { width: number; height: number }): void {
-    this.maskRenderTexture = this.resizeTexture(this.maskRenderTexture, contentSize);
   }
 
   public ensurePerMaskRenderTexture(contentSize: {
@@ -127,33 +134,15 @@ export class MaskRenderTexturePool {
     );
   }
 
-  public getAlternateEffectTarget(sourceTexture: Texture): RenderTexture | null {
-    if (
-      sourceTexture === this.effectMaskRenderTexture &&
-      this.maskRenderTexture
-    ) {
-      return this.maskRenderTexture;
-    }
-
-    if (
-      sourceTexture === this.maskRenderTexture &&
-      this.effectMaskRenderTexture
-    ) {
-      return this.effectMaskRenderTexture;
-    }
-
-    return this.effectMaskRenderTexture ?? this.maskRenderTexture ?? null;
-  }
-
   public dispose(): void {
-    this.maskRenderTexture?.destroy(true);
-    this.maskRenderTexture = null;
     this.perMaskRenderTexture?.destroy(true);
     this.perMaskRenderTexture = null;
     this.effectMaskRenderTexture?.destroy(true);
     this.effectMaskRenderTexture = null;
     this.presentationMaskRenderTexture?.destroy(true);
     this.presentationMaskRenderTexture = null;
+    this.fieldRenderTexture?.destroy(true);
+    this.fieldRenderTexture = null;
 
     this.leafMaskRenderTextures.forEach((texture) => {
       texture.destroy(true);

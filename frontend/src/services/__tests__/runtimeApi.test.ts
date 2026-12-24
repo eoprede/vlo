@@ -5,9 +5,8 @@ import {
   getRuntimeCapabilityProbe,
   getRuntimeSettings,
   getRuntimeStatus,
-  launchComfyui,
-  prepareComfyuiEnvironment,
   startRuntimeCapabilityProbe,
+  testRadianceConnection,
   updateRuntimeSettings,
 } from "../runtimeApi";
 
@@ -19,7 +18,6 @@ describe("getRuntimeStatus", () => {
   it("fetches and returns the runtime status with an abort signal", async () => {
     const status = {
       backend: { status: "ready", mode: "development" },
-      comfyui: { status: "ready" },
       sam2: { status: "ready" },
     };
     const response = createMockResponse({ json: status });
@@ -36,7 +34,7 @@ describe("getRuntimeStatus", () => {
 
   it("fetches runtime settings with an abort signal", async () => {
     const settings = {
-      settings: { workflowMode: "default", comfyuiUrl: "http://x" },
+      settings: { radianceBaseUrl: "http://localhost:9000", hasRadianceApiKey: false },
       hardware: { vram: { totalMb: null } },
       recommendations: { shouldPromptForHighVram: false },
     };
@@ -54,7 +52,7 @@ describe("getRuntimeStatus", () => {
 
   it("patches runtime settings", async () => {
     const payload = {
-      settings: { workflowMode: "high_vram", comfyuiUrl: "http://x" },
+      settings: { radianceBaseUrl: "http://localhost:9000", hasRadianceApiKey: true },
       hardware: { vram: { totalMb: 49152 } },
       recommendations: { shouldPromptForHighVram: false },
     };
@@ -62,48 +60,42 @@ describe("getRuntimeStatus", () => {
     const fetchMock = stubFetch(response);
 
     await expect(
-      updateRuntimeSettings({ workflowMode: "high_vram" }),
+      updateRuntimeSettings({ radianceBaseUrl: "http://localhost:9000" }),
     ).resolves.toEqual(payload);
     expect(fetchMock).toHaveBeenCalledWith("/app/settings", {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ workflowMode: "high_vram" }),
+      body: JSON.stringify({ radianceBaseUrl: "http://localhost:9000" }),
     });
   });
 
-  it("launches ComfyUI with an explicit Python choice", async () => {
-    const result = { started: true, alreadyRunning: false, pid: 4321 };
+  it("tests a Radiance connection through the backend proxy", async () => {
+    const result = { ok: true, models: 2 };
     const fetchMock = stubFetch(createMockResponse({ json: result }));
 
     await expect(
-      launchComfyui({ pythonPath: "/opt/comfy-venv/bin/python" }),
+      testRadianceConnection({ baseUrl: "http://localhost:9000", apiKey: "secret" }),
     ).resolves.toEqual(result);
-    expect(fetchMock).toHaveBeenCalledWith("/app/comfyui/launch", {
+    expect(fetchMock).toHaveBeenCalledWith("/app/settings/radiance-test", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        pythonPath: "/opt/comfy-venv/bin/python",
-      }),
+      body: JSON.stringify({ baseUrl: "http://localhost:9000", apiKey: "secret" }),
     });
   });
 
-  it("starts explicit managed-environment setup", async () => {
-    const status = {
-      phase: "creating_environment",
-      running: true,
-      targetPath: "/opt/ComfyUI",
-      message: "Creating environment",
-      error: null,
-    };
-    const fetchMock = stubFetch(createMockResponse({ json: status }));
+  it("omits an undefined API key when testing a Radiance connection", async () => {
+    const fetchMock = stubFetch(createMockResponse({ json: { ok: false, error: "down" } }));
 
-    await expect(prepareComfyuiEnvironment()).resolves.toEqual(status);
-    expect(fetchMock).toHaveBeenCalledWith("/app/comfyui/environment", {
+    await expect(testRadianceConnection({ baseUrl: "http://localhost:9000" })).resolves.toEqual({
+      ok: false,
+      error: "down",
+    });
+    expect(fetchMock).toHaveBeenCalledWith("/app/settings/radiance-test", {
       method: "POST",
-      headers: undefined,
-      body: undefined,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ baseUrl: "http://localhost:9000" }),
     });
   });
 

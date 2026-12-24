@@ -275,6 +275,8 @@ def test_unwritable_cache_directory_blocks_the_capability(
     fake_environment: _FakeEnvironment,
     capability_dirs: dict[str, Path],
 ) -> None:
+    if os.name == "nt":
+        pytest.skip("Windows does not enforce POSIX directory permission bits")
     if os.geteuid() == 0:
         pytest.skip("root ignores directory permissions")
 
@@ -345,20 +347,6 @@ def test_auto_device_resolves_without_claiming_proof() -> None:
     assert check.status is CheckStatus.PASS
     assert report.resolved == "cuda"
     assert report.proven is False
-
-
-def test_invalid_comfyui_url_is_config_missing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from services.comfyui import comfyui_client
-
-    monkeypatch.setattr(comfyui_client, "_comfyui_url", "file:///tmp/comfyui")
-
-    capability = get_capability("comfyui")
-    config_check = _check(capability, "config.url")
-
-    assert capability.state is CapabilityState.BLOCKED
-    assert config_check.code is FailureCode.CONFIG_MISSING
 
 
 # --------------------------------------------------------------------------

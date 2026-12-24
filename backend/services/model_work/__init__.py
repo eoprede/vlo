@@ -38,7 +38,7 @@ from services.model_work.ledger import (
     ResourceView,
     TerminalVerdict,
 )
-from services.model_work.locality import comfy_resource_key, is_comfyui_gpu_local
+from services.model_work.locality import local_resource_key
 from services.model_work.vram import release_cuda_cache
 
 _COORDINATOR: ModelWorkCoordinator | None = None
@@ -98,9 +98,8 @@ __all__ = [
     "TENANT_BACKEND",
     "TENANT_COMFYUI",
     "TerminalVerdict",
-    "comfy_resource_key",
+    "local_resource_key",
     "get_model_work_coordinator",
-    "is_comfyui_gpu_local",
     "release_cuda_cache",
     "reset_model_work_coordinator",
     "run_with_lease",

@@ -2,11 +2,23 @@ import { Page, Route } from '@playwright/test';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import {
-    BRIDGE_VERSION,
-    REQUIRED_BRIDGE_CAPABILITIES,
-} from '../../src/features/generation/services/iframeBridgeClient';
-import { DEFAULT_GENERATION_WORKFLOW_MENU } from '../../src/features/generation/workflowMenu';
+// The iframe bridge client was removed with the ComfyUI port; the mock frame
+// below still advertises the protocol it spoke, inlined here.
+const BRIDGE_VERSION = 4;
+const REQUIRED_BRIDGE_CAPABILITIES = [
+    'health',
+    'health-changed',
+    'read-active',
+    'read-pending-warnings',
+    'inject-workflow',
+    'resolve-prompt',
+    'refresh-missing-models',
+    'graph-changed',
+    'workflow-revision',
+    'drop-asset',
+    'drop-asset-file',
+    'client-id',
+] as const;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -340,6 +352,8 @@ export interface ApiMockOptions {
     sam2Health?: Record<string, unknown>;
     /** Override workflow list. Default: loaded from fixtures/workflow-list.json */
     workflowList?: Array<{ id: string; name: string }>;
+    /** Make /radiance/models fail, so the panel reports an unreachable server. Default: true */
+    radianceAvailable?: boolean;
     /** Override prompt response. Default: mock job ID */
     promptResponse?: Record<string, unknown>;
     /** Override history response per prompt ID. Default: empty results */
@@ -517,12 +531,13 @@ export async function installApiMock(page: Page, options: ApiMockOptions = {}) {
             contentType: 'application/json',
             body: JSON.stringify({
                 settings: {
-                    workflowMode: 'default',
                     comfyuiUrl: defaultRuntimeStatus.comfyui.url,
                     comfyuiInstallDir: null,
                     comfyuiInstallVerification: null,
                     highVramPromptStatus: null,
                     comfyuiInstallDirPromptStatus: null,
+                    radianceBaseUrl: 'http://localhost:9000',
+                    hasRadianceApiKey: false,
                 },
                 hardware: {
                     vram: { totalMb: null, source: null, meetsHighVramThreshold: false },
@@ -536,12 +551,68 @@ export async function installApiMock(page: Page, options: ApiMockOptions = {}) {
         });
     });
 
-    await page.route('**/comfy/workflow/menu', async (route) => {
+    // ── Radiance generation ──
+    // The panel discovers models, then fetches a capability manifest per
+    // model; a manifest with no operation flags exposes every operation.
+    const radianceModels = [
+        { id: 'model-a', name: 'Model A' },
+        { id: 'model-b', name: 'Model B' },
+    ];
+    const radianceManifest = (model: string) => ({
+        model,
+        schema_version: 1,
+        capabilities: {},
+        parameters: [
+            { name: 'prompt', data_type: 'string', api_field: 'prompt', required: true, advanced: false, depends_on: [], nullable: false, choices: [] },
+            { name: 'steps', data_type: 'integer', api_field: 'steps', required: false, advanced: false, depends_on: [], nullable: false, minimum: 1, maximum: 10, choices: [], default: 4 },
+        ],
+    });
+    const radianceAvailable = options.radianceAvailable ?? true;
+    await page.route('**/radiance/models', async (route) => {
+        if (!radianceAvailable) {
+            await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ detail: 'Radiance server unreachable' }) });
+            return;
+        }
         await route.fulfill({
             status: 200,
             contentType: 'application/json',
-            // The backend serves the packaged tree unless the user customised it.
-            body: JSON.stringify(DEFAULT_GENERATION_WORKFLOW_MENU),
+            body: JSON.stringify({ models: radianceModels }),
+        });
+    });
+    await page.route('**/radiance/capabilities*', async (route) => {
+        const model = new URL(route.request().url()).searchParams.get('model') ?? 'model-a';
+        await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(radianceManifest(model)),
+        });
+    });
+    await page.route('**/radiance/generate', async (route) => {
+        const body = route.request().postDataJSON() as { generation_id?: string };
+        await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+                generation_id: body.generation_id ?? 'mock-generation-001',
+                status: 'running',
+                progress: 0,
+                job_id: 'mock-job-001',
+                queue: { active_count: 1, pending_count: 0, max_active: 1, max_pending: 8 },
+            }),
+        });
+    });
+    await page.route('**/radiance/jobs', async (route) => {
+        await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ jobs: [], queue: { active_count: 0, pending_count: 0, max_active: 1, max_pending: 8 } }),
+        });
+    });
+    await page.route('**/radiance/cancel', async (route) => {
+        await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ status: 'cancelled' }),
         });
     });
 

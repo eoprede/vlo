@@ -87,7 +87,7 @@ describe("downloadApi", () => {
     );
   });
 
-  it("requests workflow-scoped model listings with the workflow id query", async () => {
+  it("requests model listings without a workflow id query", async () => {
     vi.mocked(globalThis.fetch).mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -106,10 +106,10 @@ describe("downloadApi", () => {
       ),
     );
 
-    await getAvailableModels({ workflowId: "wf.json" });
+    await getAvailableModels();
 
     expect(globalThis.fetch).toHaveBeenCalledWith(
-      expect.stringContaining("/downloads/models?workflowId=wf.json"),
+      expect.stringMatching(/\/downloads\/models$/),
     );
   });
 
@@ -118,9 +118,7 @@ describe("downloadApi", () => {
     const payload = { sam2: [], comfyui: { modelDownloadsEnabled: true, workflowModels: [] } };
     vi.mocked(globalThis.fetch).mockResolvedValue(jsonResponse(payload));
 
-    await expect(
-      getAvailableModels({ workflowId: "__temp__", workflowGraph }),
-    ).resolves.toEqual(payload);
+    await expect(getAvailableModels({ workflowGraph })).resolves.toEqual(payload);
 
     // A graph cannot ride on a GET query string.
     expect(globalThis.fetch).toHaveBeenCalledWith(
@@ -128,12 +126,12 @@ describe("downloadApi", () => {
       expect.objectContaining({
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workflowId: "__temp__", workflowGraph }),
+        body: JSON.stringify({ workflowGraph }),
       }),
     );
   });
 
-  it("posts the workflow graph even without a workflow id", async () => {
+  it("posts the workflow graph", async () => {
     const workflowGraph = { nodes: [] };
     vi.mocked(globalThis.fetch).mockResolvedValue(jsonResponse({ sam2: [] }));
 
@@ -148,13 +146,13 @@ describe("downloadApi", () => {
     );
   });
 
-  it("falls back to the GET query when the graph is null", async () => {
+  it("falls back to a plain GET when the graph is null", async () => {
     vi.mocked(globalThis.fetch).mockResolvedValue(jsonResponse({ sam2: [] }));
 
-    await getAvailableModels({ workflowId: "wf.json", workflowGraph: null });
+    await getAvailableModels({ workflowGraph: null });
 
     expect(globalThis.fetch).toHaveBeenCalledWith(
-      expect.stringContaining("/downloads/models?workflowId=wf.json"),
+      expect.stringMatching(/\/downloads\/models$/),
     );
   });
 
@@ -165,7 +163,6 @@ describe("downloadApi", () => {
     );
 
     await startModelDownload("comfyui-workflow", "checkpoints:m.safetensors", {
-      workflowId: "__temp__",
       workflowGraph,
     });
 
@@ -175,7 +172,6 @@ describe("downloadApi", () => {
         body: JSON.stringify({
           modelType: "comfyui-workflow",
           modelKey: "checkpoints:m.safetensors",
-          workflowId: "__temp__",
           workflowGraph,
         }),
       }),
@@ -184,7 +180,6 @@ describe("downloadApi", () => {
     vi.mocked(globalThis.fetch).mockResolvedValue(jsonResponse({ jobs: [], errors: [] }));
 
     await startModelDownloadBatch("comfyui-workflow", ["checkpoints:m.safetensors"], {
-      workflowId: "__temp__",
       workflowGraph,
     });
 
@@ -194,7 +189,6 @@ describe("downloadApi", () => {
         body: JSON.stringify({
           modelType: "comfyui-workflow",
           modelKeys: ["checkpoints:m.safetensors"],
-          workflowId: "__temp__",
           workflowGraph,
         }),
       }),
@@ -207,7 +201,6 @@ describe("downloadApi", () => {
     );
 
     await startModelDownload("comfyui-workflow", "checkpoints:m.safetensors", {
-      workflowId: "wf.json",
       workflowGraph: null,
     });
 
@@ -217,13 +210,12 @@ describe("downloadApi", () => {
         body: JSON.stringify({
           modelType: "comfyui-workflow",
           modelKey: "checkpoints:m.safetensors",
-          workflowId: "wf.json",
         }),
       }),
     );
   });
 
-  it("returns model listings and omits the query when no workflow is selected", async () => {
+  it("returns model listings with a plain GET", async () => {
     const payload = { sam2: [{ key: "tiny", installed: true }] };
     vi.mocked(globalThis.fetch).mockResolvedValue(jsonResponse(payload));
 
@@ -266,7 +258,7 @@ describe("downloadApi", () => {
     );
   });
 
-  it("sends the workflow id when starting a workflow download", async () => {
+  it("sends credentials without a workflow id when starting a download", async () => {
     const payload = {
       jobId: "job-1",
       label: "model.safetensors",
@@ -276,7 +268,6 @@ describe("downloadApi", () => {
 
     await expect(
       startModelDownload("comfyui-workflow", "checkpoints:model.safetensors", {
-        workflowId: "wf.json",
         hfToken: "secret",
       }),
     ).resolves.toEqual(payload);
@@ -288,7 +279,6 @@ describe("downloadApi", () => {
         body: JSON.stringify({
           modelType: "comfyui-workflow",
           modelKey: "checkpoints:model.safetensors",
-          workflowId: "wf.json",
           hfToken: "secret",
         }),
       }),
@@ -304,7 +294,6 @@ describe("downloadApi", () => {
 
     await expect(
       startModelDownloadBatch("sam2", ["a", "b"], {
-        workflowId: "workflow.json",
         hfToken: "token",
       }),
     ).resolves.toEqual(payload);
@@ -316,7 +305,6 @@ describe("downloadApi", () => {
         body: JSON.stringify({
           modelType: "sam2",
           modelKeys: ["a", "b"],
-          workflowId: "workflow.json",
           hfToken: "token",
         }),
       }),

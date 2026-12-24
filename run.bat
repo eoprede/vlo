@@ -5,12 +5,14 @@ set "SCRIPT_DIR=%~dp0"
 set "HOST=127.0.0.1"
 set "PORT=6332"
 set "NO_BROWSER=0"
+set "REBUILD=0"
 set "PYTHON_BIN=%SCRIPT_DIR%backend\.venv\Scripts\python.exe"
 
 :: Parse arguments
 :parse_args
 if "%~1"=="" goto :done_args
 if "%~1"=="--no-browser" set "NO_BROWSER=1"
+if "%~1"=="--rebuild" set "REBUILD=1"
 if "%~1"=="--host" (set "HOST=%~2" & shift)
 if "%~1"=="--port" (set "PORT=%~2" & shift)
 shift
@@ -27,9 +29,25 @@ if not exist "%PYTHON_BIN%" (
     pause
     exit /b 1
 )
-if not exist "%SCRIPT_DIR%frontend\dist\index.html" (
-    echo Warning: Frontend not built. Run install.bat or npm run build.
+cd /d "%SCRIPT_DIR%"
+
+:: The backend serves frontend/dist directly. Build when requested, or when
+:: no production bundle exists, without slowing down ordinary launches.
+if "%REBUILD%"=="1" goto :rebuild_frontend
+if exist "%SCRIPT_DIR%frontend\dist\index.html" goto :frontend_ready
+
+:rebuild_frontend
+echo Building frontend...
+call npm run build
+if errorlevel 1 (
+    echo.
+    echo [ERROR] Frontend build failed; vlo will not start.
+    echo.
+    pause
+    exit /b 1
 )
+
+:frontend_ready
 
 :: A wildcard bind address is not something a browser can connect to.
 set "BROWSER_HOST=%HOST%"

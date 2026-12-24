@@ -302,6 +302,23 @@ describe("GenerationSubmissionContributorRegistry", () => {
     });
   });
 
+  it("refuses a stale structural fingerprint even when identity matches", () => {
+    const contribute = vi.fn(() => []);
+    registry.register({ id: "a/one", contribute });
+
+    const [group] = registry.collect(session(), {
+      sourceId: "workflow.json",
+      instanceId: "instance-1",
+      fingerprint: "fingerprint-old",
+    });
+
+    expect(contribute).not.toHaveBeenCalled();
+    expect(group.diagnostics[0]).toMatchObject({
+      code: "contributor-failed",
+      message: expect.stringContaining("different workflow"),
+    });
+  });
+
   it("runs when the submission and the session agree", () => {
     const contribute = vi.fn(() => []);
     registry.register({ id: "a/one", contribute });

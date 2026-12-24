@@ -19,12 +19,11 @@ def test_data_dir_moves_user_storage_out_of_the_checkout(tmp_path):
 import json
 import config
 import main
-from services import runtime_settings, workflow_modes
+from services import runtime_settings
 from services.ai_models.capabilities import profiles
 from services.extensions.approval_store import ExtensionApprovalStore
-from services.workflow_rules.object_info import OBJECT_INFO_PATH
 
-runtime_settings._write_raw_settings({"workflow_mode": "default"})
+runtime_settings._write_raw_settings({"model_work_lease_width": 2})
 approvals = ExtensionApprovalStore(config.EXTENSION_STATE_DIR / "approvals.json")
 approvals.approve("fixture.data-dir", "sha256:" + "a" * 64, "1.0.0")
 print(json.dumps({
@@ -34,9 +33,6 @@ print(json.dumps({
     "extensions": str(config.EXTENSIONS_ROOT),
     "marker": str(profiles.PROFILE_MARKER_PATH),
     "installerMarker": str(profiles.INSTALLER_MARKER_PATH),
-    "workflows": str(workflow_modes.WORKFLOWS_DIR),
-    "packagedWorkflows": str(workflow_modes.DEFAULT_WORKFLOWS_DIR),
-    "objectInfo": str(OBJECT_INFO_PATH),
     "sam2": str(config.SAM2_SEARCH_PATHS[0]),
     "samAudio": str(config.SAM_AUDIO_MODEL_DIR),
     "extraModelPaths": str(config.EXTRA_MODEL_PATHS_FILE),
@@ -54,12 +50,10 @@ print(json.dumps({
     assert paths.pop("installerMarker") == str(ROOT / "backend" / "runtime" / "install-profiles.json")
     assert paths["extensions"] == str(data / "extensions" / "installed")
     for name, value in paths.items():
-        if name == "packagedWorkflows":
-            # Workflows shipped with the app stay with the app.
-            assert Path(value).is_relative_to(ROOT / "backend" / "assets")
-        else:
-            assert Path(value).is_relative_to(data)
-    assert json.loads(Path(paths["settings"]).read_text())["workflow_mode"] == "default"
+        assert Path(value).is_relative_to(data)
+    assert (
+        json.loads(Path(paths["settings"]).read_text())["model_work_lease_width"] == 2
+    )
     assert "fixture.data-dir" in json.loads(Path(paths["approvals"]).read_text())["approvals"]
 
 

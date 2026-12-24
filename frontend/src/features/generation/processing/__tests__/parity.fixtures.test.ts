@@ -1,9 +1,7 @@
 /**
- * Golden-fixture parity tests: the fixtures are generated from the backend
- * implementation (`scripts/generate_processing_parity_fixtures.py`) and the
- * same files run against the backend in
- * `backend/tests/test_generation_processing_parity.py`. Any divergence
- * between the two implementations fails one side or the other.
+ * Golden-fixture parity tests: the fixtures pin the media-processing math
+ * shared by the frontend ports in this directory. Any divergence from the
+ * recorded expectations fails here.
  */
 
 import { readFileSync } from "node:fs";

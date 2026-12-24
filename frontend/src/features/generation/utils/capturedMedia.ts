@@ -5,8 +5,27 @@ import type {
   GenerationMediaItemSnapshot,
 } from "../services/generationSessionTypes";
 import type { TimelineSelection } from "../../../types/TimelineTypes";
-import type { GenerationWorkflowState } from "../store/types";
-import type { GenerationMediaInputValue } from "../types";
+import type {
+  GenerationBakedEditOrigin,
+  GenerationMediaInputValue,
+} from "../types";
+
+/** Options carried by a timeline-selection capture, as the session commit applies them. */
+export interface GenerationTimelineSelectionOptions {
+  readonly mediaType?: "video" | "audio";
+  readonly isExtracting?: boolean;
+  readonly extractionRequestId?: number;
+  readonly preparedVideoFile?: File | null;
+  readonly preparedAudioFile?: File | null;
+  readonly preparedMaskFile?: File | null;
+  readonly preparedMasksByKey?: Partial<Record<string, File>> | null;
+  readonly preparedMaskContentByKey?: Partial<Record<string, boolean>> | null;
+  readonly preparedDerivedMaskSignature?: string | null;
+  readonly bakedEdit?: GenerationBakedEditOrigin | null;
+  readonly includeEmbeddedAudio?: boolean;
+  readonly itemId?: string;
+  readonly extractionError?: string | null;
+}
 
 /** In-memory capture data. Preview URLs belong to each holder, never to the payload. */
 export type GenerationCapturedMedia =
@@ -19,7 +38,7 @@ export type GenerationCapturedMedia =
       readonly kind: "timelineSelection";
       readonly timelineSelection: TimelineSelection;
       readonly thumbnailFile: File;
-      readonly options?: Parameters<GenerationWorkflowState["setMediaInputTimelineSelection"]>[3];
+      readonly options?: GenerationTimelineSelectionOptions;
     };
 
 /** Same native value for the panel and a held draft, with independently owned previews. */

@@ -1,9 +1,0 @@
-::include{src="shared:inpainting/overview.md"}
-
-::include{src="shared:minimax/prompting-reference.md"}
-
-::include{src="shared:inpainting/crop-mode.md"}
-
-::include{src="shared:inpainting/retake.md"}
-
-::include{src="shared:inpainting/result.md"}

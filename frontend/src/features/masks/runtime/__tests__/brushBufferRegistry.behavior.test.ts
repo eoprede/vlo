@@ -1,73 +1,72 @@
+import type {
+  Container as PixiContainer,
+  Graphics as PixiGraphics,
+  ObservablePoint,
+  RenderTexture as PixiRenderTexture,
+  Sprite as PixiSprite,
+  Texture as PixiTexture,
+} from "pixi.js";
+import { fake } from "../../../../testUtils/libraryFakes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  createdTextures: [] as Array<{
-    options: Record<string, unknown>;
-    destroy: ReturnType<typeof vi.fn>;
-  }>,
-  createdGraphics: [] as Array<{
-    rect: ReturnType<typeof vi.fn>;
-    fill: ReturnType<typeof vi.fn>;
-    circle: ReturnType<typeof vi.fn>;
-    moveTo: ReturnType<typeof vi.fn>;
-    lineTo: ReturnType<typeof vi.fn>;
-    stroke: ReturnType<typeof vi.fn>;
-    destroy: ReturnType<typeof vi.fn>;
-  }>,
-  createdSprites: [] as Array<{
-    texture: unknown;
-    position: { set: ReturnType<typeof vi.fn> };
-    width: number;
-    height: number;
-    destroy: ReturnType<typeof vi.fn>;
-  }>,
-  createdContainers: [] as Array<{
-    addChild: ReturnType<typeof vi.fn>;
-  }>,
-  textureFrom: vi.fn(),
+  createdTextures: [] as Array<
+    PixiRenderTexture & { options: Record<string, unknown> }
+  >,
+  createdGraphics: [] as Array<Partial<PixiGraphics>>,
+  createdSprites: [] as PixiSprite[],
+  createdContainers: [] as Array<Partial<PixiContainer>>,
+  textureFrom: vi.fn<typeof import("pixi.js").Texture.from>(),
   requestRender: vi.fn(),
 }));
 
-vi.mock("pixi.js", () => {
+vi.mock("pixi.js", async () => {
+  const { fake } = await import("../../../../testUtils/libraryFakes");
   const RenderTexture = {
     create: vi.fn((options: Record<string, unknown>) => {
-      const texture = { options, destroy: vi.fn() };
+      // `options` is test bookkeeping, not a RenderTexture member.
+      const texture = Object.assign(
+        fake<PixiRenderTexture>({ destroy: vi.fn<PixiRenderTexture["destroy"]>() }),
+        { options },
+      );
       mocks.createdTextures.push(texture);
       return texture;
     }),
   };
   const Graphics = vi.fn(function () {
     const graphics = {
-      rect: vi.fn(),
-      fill: vi.fn(),
-      circle: vi.fn(),
-      moveTo: vi.fn(),
-      lineTo: vi.fn(),
-      stroke: vi.fn(),
-      destroy: vi.fn(),
-    };
-    graphics.rect.mockReturnValue(graphics);
-    graphics.fill.mockReturnValue(graphics);
-    graphics.circle.mockReturnValue(graphics);
-    graphics.moveTo.mockReturnValue(graphics);
-    graphics.lineTo.mockReturnValue(graphics);
-    graphics.stroke.mockReturnValue(graphics);
+      rect: vi.fn<PixiGraphics["rect"]>(),
+      fill: vi.fn<PixiGraphics["fill"]>(),
+      circle: vi.fn<PixiGraphics["circle"]>(),
+      moveTo: vi.fn<PixiGraphics["moveTo"]>(),
+      lineTo: vi.fn<PixiGraphics["lineTo"]>(),
+      stroke: vi.fn<PixiGraphics["stroke"]>(),
+      destroy: vi.fn<PixiGraphics["destroy"]>(),
+    } satisfies Partial<PixiGraphics>;
+    // Graphics calls chain: each returns the same instance.
+    const self = graphics as unknown as PixiGraphics;
+    graphics.rect.mockReturnValue(self);
+    graphics.fill.mockReturnValue(self);
+    graphics.circle.mockReturnValue(self);
+    graphics.moveTo.mockReturnValue(self);
+    graphics.lineTo.mockReturnValue(self);
+    graphics.stroke.mockReturnValue(self);
     mocks.createdGraphics.push(graphics);
     return graphics;
   });
   const Sprite = vi.fn(function (texture: unknown) {
     const sprite = {
       texture,
-      position: { set: vi.fn() },
+      position: fake<ObservablePoint>({ set: vi.fn<ObservablePoint["set"]>() }),
       width: 0,
       height: 0,
-      destroy: vi.fn(),
-    };
-    mocks.createdSprites.push(sprite);
+      destroy: vi.fn<Omit<PixiSprite, "texture">["destroy"]>(),
+    } satisfies Partial<Omit<PixiSprite, "texture">> & { texture: unknown };
+    mocks.createdSprites.push(sprite as unknown as PixiSprite);
     return sprite;
   });
   const Container = vi.fn(function () {
-    const container = { addChild: vi.fn() };
+    const container = { addChild: vi.fn<PixiContainer["addChild"]>() } satisfies Partial<PixiContainer>;
     mocks.createdContainers.push(container);
     return container;
   });
@@ -92,6 +91,7 @@ vi.mock("../../../../core/liveParams/livePreviewParamStore", () => ({
 import {
   beginBrushBufferEdit,
   clearBrushBuffer,
+  discardBrushBuffersForRenderer,
   disposeBrushBuffer,
   endBrushBufferEdit,
   ensureBrushBuffer,
@@ -135,7 +135,9 @@ describe("brushBufferRegistry behavior", () => {
     mocks.createdGraphics = [];
     mocks.createdSprites = [];
     mocks.createdContainers = [];
-    mocks.textureFrom.mockImplementation(() => ({ destroy: vi.fn() }));
+    mocks.textureFrom.mockImplementation(() =>
+      fake<PixiTexture>({ destroy: vi.fn<PixiTexture["destroy"]>() }),
+    );
     activeRenderer = renderer();
     for (const id of ["mask", "other", "hydrate", "extract"]) {
       disposeBrushBuffer(id);
@@ -401,6 +403,39 @@ describe("brushBufferRegistry behavior", () => {
     );
   });
 
+  it("discards buffers bound to a lost renderer so a replacement can rebuild them", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const lost = ensureBrushBuffer("mask", 10, 20, activeRenderer as never);
+    paintBrushDot("mask", 1, 2, 1, "paint");
+    beginBrushBufferEdit("mask");
+    const otherRenderer = renderer();
+    const kept = ensureBrushBuffer("other", 10, 20, otherRenderer as never);
+    const listener = vi.fn(() => {
+      // A subscriber that re-ensures during notification must not loop.
+      ensureBrushBuffer("mask", 10, 20, activeRenderer as never);
+    });
+    subscribeToBrushBuffer("mask", listener);
+
+    discardBrushBuffersForRenderer(activeRenderer as never);
+
+    expect(lost.renderTexture.destroy).toHaveBeenCalledWith(true);
+    expect(listener).toHaveBeenCalled();
+    // The buffer a subscriber re-created is not swept by the same discard.
+    expect(getBrushBuffer("mask")).not.toBe(lost);
+    expect(getBrushBuffer("mask")).not.toBeNull();
+    expect(getBrushBuffer("other")).toBe(kept);
+    expect(isBrushBufferEditing("mask")).toBe(true);
+    expect(warnSpy).toHaveBeenCalledWith(
+      'Discarding unsaved brush strokes for "mask" after the renderer was lost',
+    );
+
+    const replacement = renderer();
+    const rebuilt = ensureBrushBuffer("mask", 10, 20, replacement as never);
+    expect(rebuilt.renderer).toBe(replacement);
+    expect(isBrushBufferDirty("mask")).toBe(false);
+    endBrushBufferEdit("mask");
+  });
+
   it("hydrates PNG data through the buffer's explicit renderer", async () => {
     const listener = vi.fn();
     subscribeToBrushBuffer("hydrate", listener);
@@ -489,7 +524,7 @@ describe("brushBufferRegistry behavior", () => {
       }
     }
     vi.stubGlobal("Image", ImageMock);
-    const texture = { destroy: vi.fn() };
+    const texture = fake<PixiTexture>({ destroy: vi.fn<PixiTexture["destroy"]>() });
     mocks.textureFrom.mockReturnValue(texture);
     const bounds = { x: 2, y: 3, width: 4, height: 5 };
 

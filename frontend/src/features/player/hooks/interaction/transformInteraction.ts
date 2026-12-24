@@ -14,7 +14,7 @@ export interface TransformCommitActions {
 export interface CommitTransformControlInput {
   clip: TimelineClip;
   transforms: ClipTransform[];
-  groupId: "position" | "scale" | "rotation";
+  groupId: "position" | "scale" | "rotation" | "skew";
   controlName: "x" | "y" | "angle";
   value: number;
   playheadTicks: number;
@@ -97,7 +97,9 @@ export function commitTransformControl({
   });
   if (!result) return null;
 
-  if (!result.wasCreated) {
+  if (result.changedOtherTransforms) {
+    actions.setClipTransforms(clip.id, result.nextTransforms);
+  } else if (!result.wasCreated) {
     const committedTransform = result.nextTransforms.find(
       (transform) => transform.id === result.transformId,
     );

@@ -21,7 +21,7 @@ import { extensionTransitionRegistry } from "../../transitions/extensions/Extens
 import { createExtensionAnimationApi } from "../../transformations/animation";
 import { createExtensionBackendApi } from "../backend/createExtensionBackendApi";
 import { createExtensionAssetApi } from "../assets/createExtensionAssetApi";
-import { createExtensionGenerationApi } from "../generation/ExtensionGenerationBridge";
+import { createExtensionGenerationApi } from "../generation/ExtensionGenerationApi";
 import { extensionUiSlotRegistry } from "../ui/ExtensionUiSlotRegistry";
 import { extensionPanelControlRegistry } from "../ui/ExtensionPanelControlRegistry";
 import { createExtensionCommandApi } from "../commands/CommandRegistry";

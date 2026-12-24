@@ -3,7 +3,6 @@ import type {
   GenerationJobOutput,
   GenerationPostprocessedPreview,
   WorkflowInput,
-  WorkflowMaskCroppingMode,
   WorkflowPostprocessingConfig,
 } from "../types";
 import type {
@@ -11,11 +10,6 @@ import type {
   GeneratedCreationMetadata,
 } from "../../../types/Asset";
 import type { TimelineSelection } from "../../../types/TimelineTypes";
-import type {
-  WorkflowRuleWarning,
-  WorkflowRules,
-} from "../services/workflowRules";
-import type { GenerationAspectRatioSelection } from "../utils/aspectRatioSelection";
 
 // ---------------------------------------------------------------------------
 // Derived mask metadata
@@ -68,7 +62,12 @@ export interface DerivedMaskMapping {
 
 export type SlotValue =
   | { type: "text"; value: string }
-  | { type: "image"; file: File }
+  | {
+      type: "image";
+      file: File;
+      /** Original canvas for captured timeline frames, including custom ratios. */
+      canvasAspectRatio?: string;
+    }
   | { type: "audio"; file: File }
   | {
       type: "video";
@@ -160,83 +159,6 @@ export interface Processor<TContext> {
   isActive(ctx: TContext): boolean;
   /** Executes the processor, reading from and writing to the context. */
   execute(ctx: TContext): Promise<void>;
-}
-
-// ---------------------------------------------------------------------------
-// Processor description — output of describeActiveProcessors()
-// ---------------------------------------------------------------------------
-
-export interface ProcessorDescription {
-  name: string;
-  description: string;
-  reads: readonly string[];
-  writes: readonly string[];
-  active: boolean;
-}
-
-// ---------------------------------------------------------------------------
-// Frontend Preprocess Context
-// ---------------------------------------------------------------------------
-
-export interface ProjectConfig {
-  fps: number;
-  aspectRatio: string;
-  /**
-   * Short edge in pixels. Only a fallback here: a timeline selection carries
-   * the resolution it was created with, and that wins.
-   */
-  outputResolution?: number;
-}
-
-export interface GenerationWorkflowSnapshot {
-  workflow: Record<string, unknown> | null;
-  graphData: Record<string, unknown> | null;
-  workflowId: string | null;
-  workflowRules: WorkflowRules | null;
-  workflowInputs: WorkflowInput[];
-  // The exact workflow payload to POST to the backend. Always produced by
-  // ComfyUI's `app.graphToPrompt()` on the bridge's temporary graph clone at
-  // submission time, never by buildWorkflowFromGraphData. `null` only until
-  // the submission step has captured it.
-  submittedWorkflow?: Record<string, unknown> | null;
-  // True when `submittedWorkflow` is graphToPrompt output from the frontend
-  // pre-resolution transaction. Drives the backend's `prompt_is_pre_resolved`
-  // flag so the backend treats the prompt as topology-final.
-  promptIsPreResolved?: boolean;
-}
-
-export interface GenerationPreprocessPlan {
-  slotValues: Record<string, SlotValue>;
-  derivedMaskMappings: DerivedMaskMapping[];
-  projectConfig: ProjectConfig;
-  exactAspectRatio: boolean;
-  /** The panel's aspect ratio choice; see {@link FrontendPreprocessOptions}. */
-  aspectRatioSelection: GenerationAspectRatioSelection;
-  targetResolution: number;
-  maskCropDilation: number;
-  maskCropMode: WorkflowMaskCroppingMode;
-}
-
-export interface GenerationSubmissionPlan {
-  widgetInputs: Record<string, string>;
-  frontendStateWidgetValues: Record<string, unknown>;
-  inputMetadata: WorkflowInputMetadataMap;
-  derivedWidgetInputs: Record<string, string>;
-  widgetModes: Record<string, "fixed" | "randomize">;
-  bypassNodeIds: string[];
-  /** Nodes shipping `mode: 4` that this submission turns on. */
-  activateNodeIds: string[];
-  /** Contributions captured once, at submission time. Never re-invoked. */
-  contributedEffects: readonly GenerationContributedEffectGroup[];
-}
-
-export interface GenerationMetadataPlan {
-  generationMetadata: GeneratedCreationMetadata;
-  workflowWarnings: WorkflowRuleWarning[];
-}
-
-export interface GenerationPostprocessPlan {
-  config: WorkflowPostprocessingConfig;
 }
 
 // ---------------------------------------------------------------------------
@@ -374,124 +296,6 @@ export interface GenerationCapturedEffects {
   readonly diagnostics: readonly GenerationEffectDiagnostic[];
 }
 
-export interface GenerationPlan {
-  id: string;
-  createdAt: number;
-  workflow: GenerationWorkflowSnapshot;
-  preprocess: GenerationPreprocessPlan;
-  submission: GenerationSubmissionPlan;
-  metadata: GenerationMetadataPlan;
-  postprocess: GenerationPostprocessPlan;
-  /**
-   * Normalized graph effects for this plan. `null` until captured. Queued
-   * generations capture at enqueue time — which pins the workflow identity a
-   * deferred dispatch must resolve against — and dispatch re-evaluates the
-   * effects themselves once preprocessing has run; immediate submissions
-   * capture during dispatch, before prompt conversion.
-   */
-  effects: GenerationCapturedEffects | null;
-}
-
-export interface FrontendPreprocessContext {
-  // --- Inputs (populated before the runner starts) ---
-  readonly syncedWorkflow: Record<string, unknown> | null;
-  readonly syncedGraphData: Record<string, unknown> | null;
-  readonly workflowId: string | null;
-  readonly workflowRules: WorkflowRules | null;
-  readonly workflowInputs: WorkflowInput[];
-  readonly slotValues: Record<string, SlotValue>;
-  readonly derivedMaskMappings: DerivedMaskMapping[];
-  readonly projectConfig: ProjectConfig;
-  readonly exactAspectRatio: boolean;
-  /**
-   * The aspect ratio the panel pinned, or `null` to probe the supplied media
-   * (the "Auto" choice).
-   */
-  readonly requestedAspectRatio: string | null;
-  readonly targetResolution: number;
-  readonly clientId: string;
-  readonly maskCropDilation: number | undefined;
-  readonly maskCropMode: WorkflowMaskCroppingMode | undefined;
-  readonly signal?: AbortSignal;
-
-  // --- Accumulated outputs (processors write to these) ---
-  targetAspectRatio: string;
-  textInputs: Record<string, string>;
-  imageInputs: Record<string, File>;
-  audioInputs: Record<string, File>;
-  videoInputs: Record<string, File>;
-  batchInputOptions: Record<string, BatchInputOptions>;
-  pipelineInputs: Record<string, Record<string, unknown>>;
-}
-
-// ---------------------------------------------------------------------------
-// Frontend Preprocess Result (what the runner returns)
-// ---------------------------------------------------------------------------
-
-export interface GenerationRequest {
-  workflow: Record<string, unknown> | null;
-  graphData: Record<string, unknown> | null;
-  workflowId: string | null;
-  projectId?: string;
-  workflowRules?: WorkflowRules | null;
-  deliveryContext?: GenerationDeliveryContext;
-  exactAspectRatio: boolean;
-  targetAspectRatio?: string;
-  targetResolution?: number;
-  textInputs: Record<string, string>;
-  imageInputs: Record<string, File>;
-  videoInputs: Record<string, File>;
-  audioInputs: Record<string, File>;
-  batchInputOptions?: Record<string, BatchInputOptions>;
-  cachedMediaInputs?: Record<string, Record<string, unknown>>;
-  /**
-   * Identifies this submission's prepared media to the backend so a queued
-   * batch uploads its bytes once instead of once per copy. Sent alongside
-   * the media on the first copy, and alone on the rest.
-   */
-  preparedMediaGroupId?: string;
-  maskCropMode?: WorkflowMaskCroppingMode;
-  maskCropDilation?: number;
-  widgetInputs?: Record<string, string>;
-  derivedWidgetInputs?: Record<string, string>;
-  widgetModes?: Record<string, "fixed" | "randomize">;
-  inputMetadata?: WorkflowInputMetadataMap;
-  pipelineInputs: Record<string, Record<string, unknown>>;
-  clientId: string;
-  promptIsPreResolved?: boolean;
-}
-
-export interface PreparedGeneration {
-  plan: GenerationPlan;
-  request: GenerationRequest;
-}
-
-export interface GenerationDeliveryContext {
-  planId: string;
-  workflowName: string;
-  workflowSourceId: string | null;
-  generationMetadata: GeneratedCreationMetadata;
-  postprocessConfig: WorkflowPostprocessingConfig;
-  autoFamilyRequestKey: string | null;
-  usesSaveImageWebsocketOutputs: boolean;
-  saveImageWebsocketNodeIds: string[];
-  replayInputs?: Record<string, unknown> | null;
-}
-
-export interface SubmittedGeneration {
-  prepared: PreparedGeneration;
-  promptId: string;
-  deliveryId: string | null;
-  responseWarnings: WorkflowRuleWarning[];
-  appliedWidgetValues: Record<string, string>;
-  aspectRatioProcessing: AspectRatioProcessingMetadata | null;
-  generationMetadata: GeneratedCreationMetadata;
-  autoFamilyRequestKey: string | null;
-  preparedMaskFile: File | null;
-  usesSaveImageWebsocketOutputs: boolean;
-  saveImageWebsocketNodeIds: ReadonlySet<string>;
-}
-
 // ---------------------------------------------------------------------------
 // Frontend Postprocess Context
 // ---------------------------------------------------------------------------
@@ -534,21 +338,8 @@ export interface FrontendPostprocessOptions {
   preparedMaskFile?: File | null;
 }
 
-export interface FrontendPreprocessOptions {
-  signal?: AbortSignal;
-  exactAspectRatio?: boolean;
-  /**
-   * The panel's aspect ratio selector value: `"auto"` (probe the media, else
-   * the project ratio) or a pinned `"<w>:<h>"` ratio. Defaults to `"auto"`.
-   */
-  aspectRatioSelection?: GenerationAspectRatioSelection;
-  maskCropMode?: WorkflowMaskCroppingMode;
-  targetResolution?: number;
-  projectConfig?: ProjectConfig;
-}
-
 // ---------------------------------------------------------------------------
-// Frontend Postprocess Result (what the runner returns)
+// Frontend Postprocess Result
 // ---------------------------------------------------------------------------
 
 export interface FrontendPostprocessResult {

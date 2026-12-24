@@ -2,7 +2,8 @@ import { vi, describe, it, expect, beforeEach } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { act } from "react";
 import {
-  Application, Container, FederatedPointerEvent, Graphics, Sprite, } from "pixi.js";
+  Application, Container, FederatedPointerEvent, Graphics, Sprite, Texture, TextureSource, } from "pixi.js";
+import type { Rectangle, Ticker } from "pixi.js";
 import type {
   TimelineClip, TimelineTrack, } from "../../../../../types/TimelineTypes";
 import { TICKS_PER_SECOND } from "../../../../timeline";
@@ -17,23 +18,24 @@ import { useTransformationViewStore } from "../../../../transformations/store/us
 
 // Mock Pixi Application stage event bus only.
 vi.mock("pixi.js", async () => {
-  const originalModule = await vi.importActual("pixi.js");
+  const originalModule = await vi.importActual<typeof import("pixi.js")>("pixi.js");
+  const { fake } = await import("../../../../../testUtils/libraryFakes");
   return {
     ...originalModule,
-    Application: class MockApplication {
-      stage = {
-        on: vi.fn(),
-        off: vi.fn(),
-      };
-      screen = {
+    Application: class MockApplication implements Partial<Application> {
+      stage = fake<Container>({
+        on: vi.fn<Container["on"]>(),
+        off: vi.fn<Container["off"]>(),
+      });
+      screen = fake<Rectangle>({
         width: 1920,
         height: 1080,
-      };
-      ticker = {
-        add: vi.fn(),
-        remove: vi.fn(),
-      };
-      destroy = vi.fn();
+      });
+      ticker = fake<Ticker>({
+        add: vi.fn<Ticker["add"]>(),
+        remove: vi.fn<Ticker["remove"]>(),
+      });
+      destroy = vi.fn<Application["destroy"]>();
     },
   };
 });
@@ -1232,6 +1234,500 @@ describe("useTransformInteractionController", () => {
     expect(undoneScale?.parameters).toMatchObject({ x: 1, y: 1 });
   });
 
+  const createEdgeScaleClip = (
+    id: string,
+    transformations: TimelineClip["transformations"],
+  ) =>
+    ({
+      id,
+      trackId: "track_1",
+      type: "video",
+      assetId: "asset_1",
+      name: "Edge scale",
+      start: 0,
+      timelineDuration: 100,
+      sourceDuration: 100,
+      croppedSourceDuration: 100,
+      offset: 0,
+      transformedDuration: 100,
+      transformedOffset: 0,
+      transformations,
+    }) as TimelineClip;
+
+  // 100x50 texture centred at (960, 540): its east edge sits at x = 1010.
+  const placeEdgeScaleSprite = () => {
+    mockSprite.texture = new Texture({
+      source: new TextureSource({ width: 100, height: 50 }),
+    });
+    mockSprite.anchor.set(0.5);
+    mockSprite.position.set(960, 540);
+    mockSprite.scale.set(1, 1);
+  };
+
+  const dragEastHandle = (
+    result: { current: ReturnType<typeof useTransformInteractionController> },
+    toX: number,
+  ) => {
+    act(() => {
+      result.current.onHandlePointerDown(
+        {
+          stopPropagation: vi.fn(),
+          global: { x: 1010, y: 540 },
+          altKey: false,
+        } as unknown as FederatedPointerEvent,
+        "e",
+      );
+      getStageHandler("pointermove")?.({
+        global: { x: toX, y: 540 },
+      } as unknown as FederatedPointerEvent);
+      getStageHandler("pointerup")?.({
+        global: { x: toX, y: 540 },
+      } as unknown as FederatedPointerEvent);
+    });
+  };
+
+  it("keeps the opposite edge fixed by moving position, undone in one step", () => {
+    const clip = createEdgeScaleClip("clip_fixed_edge", [
+      {
+        id: "position_fixed_edge",
+        type: "position",
+        isEnabled: true,
+        parameters: { x: 10, y: -5 },
+      },
+    ]);
+    useTimelineStore.getState().addClip(clip);
+    activeClipRef = { current: clip };
+    placeEdgeScaleSprite();
+    const { result } = renderHook(() =>
+      useTransformInteractionController(
+        mockSprite,
+        activeClipRef,
+        mockApp,
+        mockViewport,
+      ),
+    );
+
+    dragEastHandle(result, 1060);
+
+    // Width 100 -> 150 with the west edge (x = 910) held: centre moves +25.
+    expect(mockSprite.scale.x).toBeCloseTo(1.5);
+    expect(mockSprite.position.x - (100 * mockSprite.scale.x) / 2).toBeCloseTo(910);
+    const committed = useTimelineStore
+      .getState()
+      .clips.find((candidate) => candidate.id === clip.id)?.transformations;
+    expect(
+      committed?.find((transform) => transform.type === "scale")?.parameters,
+    ).toMatchObject({ x: 1.5, y: 1.5 });
+    expect(
+      committed?.find((transform) => transform.type === "position")?.parameters,
+    ).toMatchObject({ x: 35, y: -5 });
+
+    expect(useTimelineStore.getState().undo()).toBe(true);
+    const undone = useTimelineStore
+      .getState()
+      .clips.find((candidate) => candidate.id === clip.id)?.transformations;
+    expect(undone?.some((transform) => transform.type === "scale")).toBe(false);
+    expect(
+      undone?.find((transform) => transform.type === "position")?.parameters,
+    ).toMatchObject({ x: 10, y: -5 });
+  });
+
+  it("materializes position for a fixed-edge drag on an untransformed clip", () => {
+    const clip = createEdgeScaleClip("clip_fixed_edge_fresh", []);
+    useTimelineStore.getState().addClip(clip);
+    activeClipRef = { current: clip };
+    placeEdgeScaleSprite();
+    const { result } = renderHook(() =>
+      useTransformInteractionController(
+        mockSprite,
+        activeClipRef,
+        mockApp,
+        mockViewport,
+      ),
+    );
+
+    dragEastHandle(result, 1060);
+
+    const committed = useTimelineStore
+      .getState()
+      .clips.find((candidate) => candidate.id === clip.id)?.transformations;
+    expect(
+      committed?.find((transform) => transform.type === "position")?.parameters,
+    ).toMatchObject({ x: 25, y: 0 });
+
+    expect(useTimelineStore.getState().undo()).toBe(true);
+    const undone = useTimelineStore
+      .getState()
+      .clips.find((candidate) => candidate.id === clip.id)?.transformations;
+    expect(
+      undone?.some(
+        (transform) => transform.type === "position" || transform.type === "scale",
+      ),
+    ).toBe(false);
+  });
+
+  it("scales about the centre when position follows a path", () => {
+    const path = {
+      type: "path2d" as const,
+      curve: "centripetal_catmull_rom" as const,
+      controlPoints: [
+        { x: 0, y: 0 },
+        { x: 10, y: 10 },
+      ],
+      timing: {
+        type: "spline" as const,
+        points: [
+          { time: 0, value: 0 },
+          { time: 1, value: 1 },
+        ],
+      },
+    };
+    const clip = createEdgeScaleClip("clip_fixed_edge_path", [
+      {
+        id: "position_path_edge",
+        type: "position",
+        isEnabled: true,
+        parameters: { x: 0, y: 0, path },
+      },
+    ]);
+    useTimelineStore.getState().addClip(clip);
+    activeClipRef = { current: clip };
+    placeEdgeScaleSprite();
+    const { result } = renderHook(() =>
+      useTransformInteractionController(
+        mockSprite,
+        activeClipRef,
+        mockApp,
+        mockViewport,
+      ),
+    );
+
+    dragEastHandle(result, 1060);
+
+    expect(mockSprite.position.x).toBe(960);
+    const position = useTimelineStore
+      .getState()
+      .clips.find((candidate) => candidate.id === clip.id)
+      ?.transformations.find((transform) => transform.type === "position");
+    expect(position?.parameters).toEqual({ x: 0, y: 0, path });
+  });
+
+  it("scales about the centre when the position transform is disabled", () => {
+    const clip = createEdgeScaleClip("clip_fixed_edge_disabled", [
+      {
+        id: "position_disabled_edge",
+        type: "position",
+        isEnabled: false,
+        parameters: { x: 10, y: -5 },
+      },
+    ]);
+    useTimelineStore.getState().addClip(clip);
+    activeClipRef = { current: clip };
+    placeEdgeScaleSprite();
+    const { result } = renderHook(() =>
+      useTransformInteractionController(
+        mockSprite,
+        activeClipRef,
+        mockApp,
+        mockViewport,
+      ),
+    );
+
+    dragEastHandle(result, 1060);
+
+    expect(mockSprite.position.x).toBe(960);
+    const transforms = useTimelineStore
+      .getState()
+      .clips.find((candidate) => candidate.id === clip.id)?.transformations;
+    expect(
+      transforms?.filter((transform) => transform.type === "position"),
+    ).toEqual([
+      {
+        id: "position_disabled_edge",
+        type: "position",
+        isEnabled: false,
+        parameters: { x: 10, y: -5 },
+      },
+    ]);
+    expect(
+      transforms?.find((transform) => transform.type === "scale")?.parameters,
+    ).toMatchObject({ x: 1.5, y: 1.5 });
+  });
+
+  it("keys position into the layout track when scale is keyframed", () => {
+    const clip = createEdgeScaleClip("clip_fixed_edge_keyed", [
+      {
+        id: "position_keyed_edge",
+        type: "position",
+        isEnabled: true,
+        parameters: { x: 10, y: -5 },
+      },
+      {
+        id: "scale_keyed_edge",
+        type: "scale",
+        isEnabled: true,
+        parameters: { x: 1, y: 1, isLinked: true },
+        keyframeTimes: [0],
+      },
+    ]);
+    useTimelineStore.getState().addClip(clip);
+    activeClipRef = { current: clip };
+    placeEdgeScaleSprite();
+    playbackClock.setTime(50);
+    const { result } = renderHook(() =>
+      useTransformInteractionController(
+        mockSprite,
+        activeClipRef,
+        mockApp,
+        mockViewport,
+      ),
+    );
+
+    dragEastHandle(result, 1060);
+
+    const transforms = useTimelineStore
+      .getState()
+      .clips.find((candidate) => candidate.id === clip.id)?.transformations;
+    const position = transforms?.find((transform) => transform.type === "position");
+    const scale = transforms?.find((transform) => transform.type === "scale");
+    // Position no longer shifts at every frame: it holds its old value at the
+    // track's existing key and changes only at the playhead.
+    expect(position?.keyframeTimes).toEqual([0, 50]);
+    expect(position?.parameters.x).toEqual({
+      type: "spline",
+      points: [
+        { time: 0, value: 10 },
+        { time: 50, value: 35 },
+      ],
+    });
+    expect(scale?.keyframeTimes).toEqual([0, 50]);
+    expect(scale?.parameters.x).toEqual({
+      type: "spline",
+      points: [
+        { time: 0, value: 1 },
+        { time: 50, value: 1.5 },
+      ],
+    });
+
+    expect(useTimelineStore.getState().undo()).toBe(true);
+    const undone = useTimelineStore
+      .getState()
+      .clips.find((candidate) => candidate.id === clip.id)?.transformations;
+    expect(
+      undone?.find((transform) => transform.type === "position"),
+    ).toMatchObject({ parameters: { x: 10, y: -5 } });
+    expect(
+      undone?.find((transform) => transform.type === "position")?.keyframeTimes ?? [],
+    ).toEqual([]);
+  });
+
+  it("ctrl-drags an edge into a skew with the opposite edge fixed", () => {
+    const clip = createEdgeScaleClip("clip_skew_edge", [
+      {
+        id: "position_skew_edge",
+        type: "position",
+        isEnabled: true,
+        parameters: { x: 10, y: -5 },
+      },
+    ]);
+    useTimelineStore.getState().addClip(clip);
+    activeClipRef = { current: clip };
+    placeEdgeScaleSprite();
+    const { result } = renderHook(() =>
+      useTransformInteractionController(
+        mockSprite,
+        activeClipRef,
+        mockApp,
+        mockViewport,
+      ),
+    );
+
+    // Top edge of the 100x50 sprite at y = 515; slide it 20 px right.
+    act(() => {
+      result.current.onHandlePointerDown(
+        {
+          stopPropagation: vi.fn(),
+          global: { x: 960, y: 515 },
+          altKey: false,
+          ctrlKey: true,
+        } as unknown as FederatedPointerEvent,
+        "n",
+      );
+      getStageHandler("pointermove")?.({
+        global: { x: 980, y: 515 },
+      } as unknown as FederatedPointerEvent);
+    });
+
+    const expectedSkew = Math.atan(-20 / 50);
+    expect(mockSprite.skew.x).toBeCloseTo(expectedSkew);
+    // Height kept: Pixi scale lengthened by 1/cos of the shear.
+    expect(mockSprite.scale.y).toBeCloseTo(1 / Math.cos(expectedSkew));
+    expect(mockSprite.position.x).toBeCloseTo(970);
+
+    act(() => {
+      getStageHandler("pointerup")?.({
+        global: { x: 980, y: 515 },
+      } as unknown as FederatedPointerEvent);
+    });
+
+    const transforms = useTimelineStore
+      .getState()
+      .clips.find((candidate) => candidate.id === clip.id)?.transformations;
+    const skew = transforms?.find((transform) => transform.type === "skew");
+    expect(skew?.parameters.x as number).toBeCloseTo(expectedSkew);
+    expect(skew?.parameters.y as number).toBeCloseTo(0);
+    expect(
+      transforms?.find((transform) => transform.type === "position")?.parameters,
+    ).toMatchObject({ x: 20, y: -5 });
+
+    expect(useTimelineStore.getState().undo()).toBe(true);
+    const undone = useTimelineStore
+      .getState()
+      .clips.find((candidate) => candidate.id === clip.id)?.transformations;
+    expect(undone?.some((transform) => transform.type === "skew")).toBe(false);
+    expect(
+      undone?.find((transform) => transform.type === "position")?.parameters,
+    ).toMatchObject({ x: 10, y: -5 });
+  });
+
+  it("saves a small skew drag on a tall clip", () => {
+    const clip = createEdgeScaleClip("clip_skew_small", []);
+    useTimelineStore.getState().addClip(clip);
+    activeClipRef = { current: clip };
+    mockSprite.texture = new Texture({
+      source: new TextureSource({ width: 1920, height: 1080 }),
+    });
+    mockSprite.anchor.set(0.5);
+    mockSprite.position.set(960, 540);
+    const { result } = renderHook(() =>
+      useTransformInteractionController(
+        mockSprite,
+        activeClipRef,
+        mockApp,
+        mockViewport,
+      ),
+    );
+
+    // 5 px of slide on a 1080 px edge is a skew change under 0.01 rad.
+    act(() => {
+      result.current.onHandlePointerDown(
+        {
+          stopPropagation: vi.fn(),
+          global: { x: 960, y: 0 },
+          altKey: false,
+          ctrlKey: true,
+        } as unknown as FederatedPointerEvent,
+        "n",
+      );
+      getStageHandler("pointermove")?.({
+        global: { x: 965, y: 0 },
+      } as unknown as FederatedPointerEvent);
+      getStageHandler("pointerup")?.({
+        global: { x: 965, y: 0 },
+      } as unknown as FederatedPointerEvent);
+    });
+
+    const skew = useTimelineStore
+      .getState()
+      .clips.find((candidate) => candidate.id === clip.id)
+      ?.transformations.find((transform) => transform.type === "skew");
+    expect(skew?.parameters.x as number).toBeCloseTo(Math.atan(-5 / 1080), 6);
+  });
+
+  it("scales instead of skewing when the skew transform is disabled", () => {
+    const clip = createEdgeScaleClip("clip_skew_disabled", [
+      {
+        id: "skew_disabled",
+        type: "skew",
+        isEnabled: false,
+        parameters: { x: 0.3, y: 0 },
+      },
+    ]);
+    useTimelineStore.getState().addClip(clip);
+    activeClipRef = { current: clip };
+    placeEdgeScaleSprite();
+    const { result } = renderHook(() =>
+      useTransformInteractionController(
+        mockSprite,
+        activeClipRef,
+        mockApp,
+        mockViewport,
+      ),
+    );
+
+    act(() => {
+      result.current.onHandlePointerDown(
+        {
+          stopPropagation: vi.fn(),
+          global: { x: 1010, y: 540 },
+          altKey: false,
+          ctrlKey: true,
+        } as unknown as FederatedPointerEvent,
+        "e",
+      );
+      getStageHandler("pointermove")?.({
+        global: { x: 1060, y: 540 },
+      } as unknown as FederatedPointerEvent);
+      getStageHandler("pointerup")?.({
+        global: { x: 1060, y: 540 },
+      } as unknown as FederatedPointerEvent);
+    });
+
+    expect(mockSprite.skew.y).toBe(0);
+    const transforms = useTimelineStore
+      .getState()
+      .clips.find((candidate) => candidate.id === clip.id)?.transformations;
+    expect(transforms?.find((transform) => transform.type === "skew")).toEqual({
+      id: "skew_disabled",
+      type: "skew",
+      isEnabled: false,
+      parameters: { x: 0.3, y: 0 },
+    });
+    expect(
+      transforms?.find((transform) => transform.type === "scale")?.parameters,
+    ).toMatchObject({ x: 1.5 });
+  });
+
+  it("keeps corner handles as scale handles with ctrl held", () => {
+    const clip = createEdgeScaleClip("clip_skew_corner", []);
+    useTimelineStore.getState().addClip(clip);
+    activeClipRef = { current: clip };
+    placeEdgeScaleSprite();
+    const { result } = renderHook(() =>
+      useTransformInteractionController(
+        mockSprite,
+        activeClipRef,
+        mockApp,
+        mockViewport,
+      ),
+    );
+
+    act(() => {
+      result.current.onHandlePointerDown(
+        {
+          stopPropagation: vi.fn(),
+          global: { x: 1010, y: 565 },
+          altKey: false,
+          ctrlKey: true,
+        } as unknown as FederatedPointerEvent,
+        "se",
+      );
+      getStageHandler("pointermove")?.({
+        global: { x: 1060, y: 590 },
+      } as unknown as FederatedPointerEvent);
+      getStageHandler("pointerup")?.({
+        global: { x: 1060, y: 590 },
+      } as unknown as FederatedPointerEvent);
+    });
+
+    const transforms = useTimelineStore
+      .getState()
+      .clips.find((candidate) => candidate.id === clip.id)?.transformations;
+    expect(transforms?.some((transform) => transform.type === "skew")).toBe(false);
+    expect(mockSprite.skew.x).toBe(0);
+    expect(mockSprite.scale.x).toBeCloseTo(1.5);
+  });
+
   it("materializes and commits rotation from rotate and alt-drag handles", () => {
     const clip = {
       id: "clip_rotate",
@@ -1309,6 +1805,45 @@ describe("useTransformInteractionController", () => {
       expect.any(Function),
     );
     notify.mockRestore();
+  });
+
+  it("saves a small rotation dragged far from the centre", () => {
+    const clip = createEdgeScaleClip("clip_rotate_small", []);
+    useTimelineStore.getState().addClip(clip);
+    activeClipRef = { current: clip };
+    mockSprite.getGlobalPosition = vi.fn(() => ({ x: 0, y: 0 })) as never;
+    const { result } = renderHook(() =>
+      useTransformInteractionController(
+        mockSprite,
+        activeClipRef,
+        mockApp,
+        mockViewport,
+      ),
+    );
+
+    // 5 px of travel 1100 px out is a turn under 0.01 rad.
+    act(() => {
+      result.current.onHandlePointerDown(
+        {
+          stopPropagation: vi.fn(),
+          global: { x: 1100, y: 0 },
+          altKey: false,
+        } as unknown as FederatedPointerEvent,
+        "rot-se",
+      );
+      getStageHandler("pointermove")?.({
+        global: { x: 1100, y: 5 },
+      } as unknown as FederatedPointerEvent);
+      getStageHandler("pointerup")?.({
+        global: { x: 1100, y: 5 },
+      } as unknown as FederatedPointerEvent);
+    });
+
+    const rotation = useTimelineStore
+      .getState()
+      .clips.find((candidate) => candidate.id === clip.id)
+      ?.transformations.find((transform) => transform.type === "rotation");
+    expect(rotation?.parameters.angle as number).toBeCloseTo(Math.atan2(5, 1100), 6);
   });
 
   it("ignores invalid pointer starts and clips with inactive persisted paths", () => {

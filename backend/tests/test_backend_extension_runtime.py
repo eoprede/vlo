@@ -7,8 +7,11 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI, Form
+from fastapi.routing import iter_route_contexts
+from starlette.responses import Response
 
 import services.extensions.backend_runtime as backend_runtime_module
 
@@ -425,6 +428,338 @@ def test_invalid_router_rolls_back_extension_shutdown(tmp_path: Path):
         route.path.startswith("/app/extensions/example.routes/api")
         for route in app.routes
     )
+
+
+def test_included_router_routes_use_effective_paths():
+    app = FastAPI()
+    router = APIRouter()
+    nested_router = APIRouter()
+
+    @nested_router.get("/value")
+    def get_value():
+        return {"value": 42}
+
+    router.include_router(nested_router, prefix="/nested")
+
+    backend_runtime_module._validate_router(app, router, "/api")
+    backend_runtime_module._include_router_before_frontend_fallback(app, router, "/api")
+
+    route_paths = [route.path for route in app.routes]
+    assert "/api/nested/value" in route_paths
+
+
+def test_included_router_duplicate_routes_are_rejected():
+    router = APIRouter()
+    first_router = APIRouter()
+    second_router = APIRouter()
+
+    @first_router.get("/same")
+    def first():
+        return 1
+
+    @second_router.get("/same")
+    def second():
+        return 2
+
+    router.include_router(first_router)
+    router.include_router(second_router)
+
+    with pytest.raises(
+        backend_runtime_module.BackendExtensionActivationError,
+        match="duplicate extension route",
+    ):
+        backend_runtime_module._validate_router(FastAPI(), router, "/api")
+
+
+def test_included_fallback_route_is_ordered_after_extension_routes():
+    app = FastAPI()
+    fallback_router = APIRouter()
+
+    @fallback_router.get("/{full_path:path}")
+    def frontend_fallback(full_path: str):
+        return {"path": full_path}
+
+    app.include_router(fallback_router)
+    router = APIRouter()
+
+    @router.get("/value")
+    def get_value():
+        return {"value": 42}
+
+    backend_runtime_module._include_router_before_frontend_fallback(app, router, "/api")
+
+    route_paths = [route.path for route in iter_route_contexts(app.routes)]
+    assert route_paths.index("/api/value") < route_paths.index("/{full_path:path}")
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_materialized_router_preserves_native_form_limits(nested: bool):
+    def make_router() -> APIRouter:
+        router = APIRouter(form_limits={"max_fields": 1})
+
+        @router.post("/value")
+        def value(first: str = Form(...), second: str = Form(...)):
+            return {"first": first, "second": second}
+
+        if not nested:
+            return router
+        parent = APIRouter(form_limits={"max_fields": 2})
+        parent.include_router(router)
+        return parent
+
+    async def scenario() -> None:
+        native_app = FastAPI()
+        native_app.include_router(make_router(), prefix="/api")
+        materialized_app = FastAPI()
+        backend_runtime_module._include_router_before_frontend_fallback(
+            materialized_app, make_router(), "/api"
+        )
+
+        statuses = []
+        for app in (native_app, materialized_app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                response = await client.post(
+                    "/api/value", data={"first": "one", "second": "two"}
+                )
+                statuses.append(response.status_code)
+
+        assert statuses == [400, 400]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_materialized_router_preserves_native_body_limits(nested: bool):
+    def make_router() -> APIRouter:
+        router = APIRouter(max_body_size=1)
+
+        async def endpoint(request):
+            return Response("ok")
+
+        router.add_route("/value", endpoint, methods=["POST"])
+        if not nested:
+            return router
+        parent = APIRouter(max_body_size=2)
+        parent.include_router(router)
+        return parent
+
+    async def scenario() -> None:
+        native_app = FastAPI()
+        native_app.include_router(make_router(), prefix="/api")
+        materialized_app = FastAPI()
+        backend_runtime_module._include_router_before_frontend_fallback(
+            materialized_app, make_router(), "/api"
+        )
+
+        statuses = []
+        for app in (native_app, materialized_app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                response = await client.post("/api/value", content=b"{}")
+                statuses.append(response.status_code)
+
+        assert statuses == [413, 413]
+
+    asyncio.run(scenario())
+
+
+def test_included_host_fallback_preserves_host_route_precedence():
+    app = FastAPI()
+    host_router = APIRouter()
+
+    @host_router.get("/api/{value}")
+    def host_dynamic(value: str):
+        return {"source": "host"}
+
+    @host_router.get("/{full_path:path}")
+    def host_fallback(full_path: str):
+        return {"source": "fallback"}
+
+    app.include_router(host_router)
+    extension_router = APIRouter()
+
+    @extension_router.get("/api/value")
+    def extension_value():
+        return {"source": "extension"}
+
+    backend_runtime_module._include_router_before_frontend_fallback(
+        app, extension_router, ""
+    )
+
+    @host_router.get("/api/later")
+    def host_later():
+        return {"source": "host-later"}
+
+    route_paths = [route.path for route in iter_route_contexts(app.routes)]
+    assert route_paths.index("/api/{value}") < route_paths.index("/api/value")
+    assert route_paths.index("/api/value") < route_paths.index("/{full_path:path}")
+    assert route_paths.index("/{full_path:path}") < route_paths.index("/api/later")
+
+    async def scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            response = await client.get("/api/value")
+            assert response.json() == {"source": "host"}
+
+    asyncio.run(scenario())
+
+
+def test_nested_included_host_fallback_preserves_host_route_precedence():
+    app = FastAPI()
+    child_router = APIRouter()
+
+    @child_router.get("/api/{value}")
+    def host_dynamic(value: str):
+        return {"source": "host"}
+
+    @child_router.get("/{full_path:path}")
+    def host_fallback(full_path: str):
+        return {"source": "fallback"}
+
+    host_router = APIRouter()
+    host_router.include_router(child_router)
+    app.include_router(host_router)
+    extension_router = APIRouter()
+
+    @extension_router.get("/api/value")
+    def extension_value():
+        return {"source": "extension"}
+
+    backend_runtime_module._include_router_before_frontend_fallback(
+        app, extension_router, ""
+    )
+
+    @child_router.get("/api/later")
+    def host_later():
+        return {"source": "host-later"}
+
+    route_paths = [route.path for route in iter_route_contexts(app.routes)]
+    assert route_paths.index("/{full_path:path}") < route_paths.index("/api/later")
+
+    async def scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            response = await client.get("/api/value")
+            assert response.json() == {"source": "host"}
+
+    asyncio.run(scenario())
+
+
+def test_included_host_router_remains_live_after_extension_insertion():
+    app = FastAPI()
+    host_router = APIRouter()
+
+    @host_router.get("/api/value")
+    def host_value():
+        return {"source": "host"}
+
+    app.include_router(host_router)
+
+    @app.get("/{full_path:path}")
+    def frontend_fallback(full_path: str):
+        return {"source": "fallback"}
+
+    extension_router = APIRouter()
+
+    @extension_router.get("/api/extension")
+    def extension_value():
+        return {"source": "extension"}
+
+    backend_runtime_module._include_router_before_frontend_fallback(
+        app, extension_router, ""
+    )
+
+    @host_router.get("/api/later")
+    def host_later():
+        return {"source": "host-later"}
+
+    route_paths = [route.path for route in iter_route_contexts(app.routes)]
+    assert "/api/later" in route_paths
+
+    async def scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            response = await client.get("/api/later")
+            assert response.json() == {"source": "host-later"}
+
+    asyncio.run(scenario())
+
+
+def test_low_priority_routes_do_not_hide_effective_raw_paths(tmp_path: Path):
+    frontend_dir = tmp_path / "frontend"
+    frontend_dir.mkdir()
+    (frontend_dir / "index.html").write_text("ok", encoding="utf-8")
+    router = APIRouter()
+
+    @router.get("/value")
+    def get_value():
+        return {"value": 42}
+
+    router.frontend("/", directory=frontend_dir, check_dir=True)
+    app = FastAPI()
+    backend_runtime_module._validate_router(app, router, "/api")
+    backend_runtime_module._include_router_before_frontend_fallback(app, router, "/api")
+
+    raw_paths = [getattr(route, "path", None) for route in app.routes]
+    assert "/api/value" in raw_paths
+
+    async def scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            response = await client.get("/api/")
+            assert response.status_code == 200
+            assert response.text == "ok"
+
+    asyncio.run(scenario())
+
+
+def test_mixed_host_extension_low_priority_precedence(tmp_path: Path):
+    host_dir = tmp_path / "host"
+    extension_dir = tmp_path / "extension"
+    host_dir.mkdir()
+    extension_dir.mkdir()
+    (host_dir / "index.html").write_text("host", encoding="utf-8")
+    (extension_dir / "index.html").write_text("extension", encoding="utf-8")
+
+    def make_router(directory: Path) -> APIRouter:
+        router = APIRouter()
+        router.frontend("/", directory=directory, fallback="index.html", check_dir=True)
+        return router
+
+    native_app = FastAPI()
+    native_app.include_router(make_router(host_dir))
+    native_app.include_router(make_router(extension_dir))
+    app = FastAPI()
+    app.include_router(make_router(host_dir))
+    backend_runtime_module._include_router_before_frontend_fallback(
+        app, make_router(extension_dir), ""
+    )
+
+    async def scenario() -> None:
+        for current_app in (native_app, app):
+            transport = httpx.ASGITransport(app=current_app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                response = await client.get(
+                    "/value", headers={"accept": "text/html"}
+                )
+                assert response.text == "host"
+
+    asyncio.run(scenario())
 
 
 def test_shutdown_runs_in_reverse_activation_order(tmp_path: Path):
